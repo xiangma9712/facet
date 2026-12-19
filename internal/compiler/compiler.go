@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -87,11 +88,36 @@ func LoadProtoFiles(ctx context.Context, protoDir string) (*protoregistry.Files,
 	return files, nil
 }
 
-// Compile statically validates a SurfaceSpec against Core protobuf descriptors,
+// LoadProtoSource loads Core protobuf descriptors from either a directory of .proto files
+// or a prebuilt binary FileDescriptorSet (.binpb from `buf build -o core.binpb`).
+func LoadProtoSource(ctx context.Context, path string) (*protoregistry.Files, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat proto source %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return LoadProtoFiles(ctx, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read descriptor set %s: %w", path, err)
+	}
+	var fds descriptorpb.FileDescriptorSet
+	if err := proto.Unmarshal(raw, &fds); err != nil {
+		return nil, fmt.Errorf("unmarshal FileDescriptorSet %s: %w", path, err)
+	}
+	files, err := protodesc.NewFiles(&fds)
+	if err != nil {
+		return nil, fmt.Errorf("build descriptor registry from %s: %w", path, err)
+	}
+	return files, nil
+}
+
+// Compile statically validates a SurfaceSpec against Core protobuf descriptors (directory or .binpb),
 // verifies Core authz contracts vs surface scope_ceiling/AI policy, builds DAG execution waves,
 // and type-checks every CEL expression.
-func Compile(ctx context.Context, protoDir string, s *spec.SurfaceSpec) (*CompiledSurface, error) {
-	files, err := LoadProtoFiles(ctx, protoDir)
+func Compile(ctx context.Context, protoSource string, s *spec.SurfaceSpec) (*CompiledSurface, error) {
+	files, err := LoadProtoSource(ctx, protoSource)
 	if err != nil {
 		return nil, err
 	}
@@ -195,19 +221,26 @@ func compileOperation(
 		Steps:    make(map[string]*CompiledStep, len(op.Steps)),
 	}
 
-	// Compile inputs (supports scalars and primitive arrays like string[]).
+	// Compile inputs (supports scalars, primitive arrays like string[], and validation constraints).
 	for _, inName := range sortedKeys(op.Input) {
-		specType := op.Input[inName]
-		goType, jsonType, itemsType, err := specValueTypes(specType)
+		inf := op.Input[inName]
+		goType, jsonType, itemsType, err := specValueTypes(inf.Type)
 		if err != nil {
 			return nil, fmt.Errorf("input %q: %w", inName, err)
 		}
 		cop.Inputs = append(cop.Inputs, &CompiledInputField{
 			Name:          inName,
-			SpecType:      specType,
+			SpecType:      inf.Type,
 			GoType:        goType,
 			JSONType:      jsonType,
 			JSONItemsType: itemsType,
+			Required:      inf.Required,
+			Min:           inf.Min,
+			Max:           inf.Max,
+			MinLength:     inf.MinLength,
+			MaxLength:     inf.MaxLength,
+			Pattern:       inf.Pattern,
+			Enum:          append([]string(nil), inf.Enum...),
 		})
 	}
 
@@ -251,6 +284,7 @@ func compileOperation(
 	}
 
 	// Resolve steps & validate Core authz rules against surface ceiling / AI policy / auth mode.
+	reqScopeSet := map[string]struct{}{}
 	for _, st := range op.Steps {
 		cs := &CompiledStep{
 			ID:       st.ID,
@@ -286,6 +320,9 @@ func compileOperation(
 			if err := validateSurfaceAuthz(s, op, authMode, st.Call, rule); err != nil {
 				return nil, fmt.Errorf("step %q (%s): %w", st.ID, st.Call, err)
 			}
+			if rule != nil && rule.GetScope() != "" {
+				reqScopeSet[rule.GetScope()] = struct{}{}
+			}
 			cs.Method = md
 			cs.ServiceRef = svcRef
 			cs.AuthzRule = rule
@@ -295,6 +332,7 @@ func compileOperation(
 		}
 		cop.Steps[st.ID] = cs
 	}
+	cop.RequiredScopes = sortedKeys(reqScopeSet)
 
 	// Build a CEL environment containing the real Core proto descriptors plus
 	// synthetic typed descriptors for `input`, `steps`, and `auth`.

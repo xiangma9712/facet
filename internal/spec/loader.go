@@ -3,6 +3,7 @@ package spec
 import (
 	"fmt"
 	"os"
+	"regexp"
 
 	"gopkg.in/yaml.v3"
 )
@@ -61,6 +62,26 @@ func Parse(data []byte) (*SurfaceSpec, error) {
 		}
 		if s.Transport.Type == "http" && op.HTTP == nil {
 			return nil, fmt.Errorf("operation %q on http surface must define http.method and http.path", op.Name)
+		}
+		if op.HTTP != nil && op.HTTP.Status != 0 && (op.HTTP.Status < 200 || op.HTTP.Status >= 600) {
+			return nil, fmt.Errorf("operation %q invalid http.status %d", op.Name, op.HTTP.Status)
+		}
+
+		for inName, inf := range op.Input {
+			if inf.Type == "" {
+				return nil, fmt.Errorf("operation %q input %q missing type", op.Name, inName)
+			}
+			if inf.Min != nil && inf.Max != nil && *inf.Min > *inf.Max {
+				return nil, fmt.Errorf("operation %q input %q has min (%v) > max (%v)", op.Name, inName, *inf.Min, *inf.Max)
+			}
+			if inf.MinLength != nil && inf.MaxLength != nil && *inf.MinLength > *inf.MaxLength {
+				return nil, fmt.Errorf("operation %q input %q has min_length (%d) > max_length (%d)", op.Name, inName, *inf.MinLength, *inf.MaxLength)
+			}
+			if inf.Pattern != "" {
+				if _, err := regexp.Compile(inf.Pattern); err != nil {
+					return nil, fmt.Errorf("operation %q input %q invalid regex pattern %q: %w", op.Name, inName, inf.Pattern, err)
+				}
+			}
 		}
 
 		if op.Handler == "custom" {

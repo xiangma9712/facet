@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,9 +27,23 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	usesJSON := false
 	usesHTTP := false
 	usesConnect := false
-	usesRuntime := false
+	usesRuntime := true // BFF.Observer uses runtime.StepObserver
+	usesRegexp := false
+	usesFmt := false
+	usesSlices := false
 
 	for _, op := range cs.Operations {
+		for _, in := range op.Inputs {
+			if in.Pattern != "" {
+				usesRegexp = true
+			}
+			if in.Min != nil || in.Max != nil || in.MinLength != nil || in.MaxLength != nil {
+				usesFmt = true
+			}
+			if len(in.Enum) > 0 {
+				usesSlices = true
+			}
+		}
 		if op.IsCustom {
 			continue
 		}
@@ -37,9 +52,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 				usesErrgroup = true
 			}
 			for _, st := range w {
-				if st.Timeout > 0 {
-					usesTime = true
-				}
+				usesTime = true
 				if st.Kind == compiler.StepKindRPC {
 					usesConnect = true
 				}
@@ -59,11 +72,9 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	if cs.Spec.Transport.Type == "http" {
 		usesHTTP = true
 		usesJSON = true
-		usesRuntime = true
 		usesAuth = true
 	} else if cs.Spec.Transport.Type == "mcp" {
 		usesJSON = true
-		usesRuntime = true
 		usesAuth = true
 	}
 
@@ -126,6 +137,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	body.WriteString("\tClients   Clients\n")
 	body.WriteString("\tAdapter   auth.AuthAdapter\n")
 	body.WriteString("\tExchanger auth.TokenExchanger\n")
+	body.WriteString("\tObserver  runtime.StepObserver\n")
 	if cs.HasCustom {
 		body.WriteString("\tCustom    CustomHandlers\n")
 	}
@@ -181,6 +193,9 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		}
 		body.WriteString("}\n\n")
 
+		// Input validation method
+		emitValidateMethod(&body, opPascal, op.Inputs)
+
 		// Output struct
 		fmt.Fprintf(&body, "type %sOutput struct {\n", opPascal)
 		for _, out := range op.Output {
@@ -230,14 +245,14 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		for wi, wave := range op.Waves {
 			fmt.Fprintf(&body, "\n\t// Wave %d\n", wi)
 			if len(wave) == 1 {
-				if err := emitStepCall(&body, wave[0], opPascal, "\t", false); err != nil {
+				if err := emitStepCall(&body, cs.Spec.Surface, op.Spec.Name, wave[0], opPascal, "\t", false); err != nil {
 					return nil, err
 				}
 			} else {
 				fmt.Fprintf(&body, "\t{\n\t\tg, waveCtx := errgroup.WithContext(ctx)\n")
 				for _, st := range wave {
 					fmt.Fprintf(&body, "\t\tg.Go(func() error {\n")
-					if err := emitStepCall(&body, st, opPascal, "\t\t\t", true); err != nil {
+					if err := emitStepCall(&body, cs.Spec.Surface, op.Spec.Name, st, opPascal, "\t\t\t", true); err != nil {
 						return nil, err
 					}
 					body.WriteString("\t\t\treturn nil\n\t\t})\n")
@@ -301,8 +316,17 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	if usesErrors {
 		file.WriteString("\t\"errors\"\n")
 	}
+	if usesFmt {
+		file.WriteString("\t\"fmt\"\n")
+	}
 	if usesHTTP {
 		file.WriteString("\t\"net/http\"\n")
+	}
+	if usesRegexp {
+		file.WriteString("\t\"regexp\"\n")
+	}
+	if usesSlices {
+		file.WriteString("\t\"slices\"\n")
 	}
 	if usesTime {
 		file.WriteString("\t\"time\"\n")
@@ -336,7 +360,64 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	return formatted, nil
 }
 
-func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string, indent string, inErrgroup bool) error {
+func emitValidateMethod(buf *bytes.Buffer, opPascal string, inputs []*compiler.CompiledInputField) {
+	hasRule := false
+	for _, in := range inputs {
+		if in.Required || in.Min != nil || in.Max != nil || in.MinLength != nil || in.MaxLength != nil || in.Pattern != "" || len(in.Enum) > 0 {
+			hasRule = true
+			break
+		}
+	}
+	fmt.Fprintf(buf, "// Validate checks declarative input constraints from the Surface Spec.\n")
+	fmt.Fprintf(buf, "func (in %sInput) Validate() error {\n", opPascal)
+	if !hasRule {
+		buf.WriteString("\treturn nil\n}\n\n")
+		return
+	}
+	buf.WriteString("\tvar errs map[string]string\n")
+	buf.WriteString("\taddErr := func(field, msg string) {\n\t\tif errs == nil {\n\t\t\terrs = make(map[string]string)\n\t\t}\n\t\terrs[field] = msg\n\t}\n")
+	for _, in := range inputs {
+		fieldGo := goExported(in.Name)
+		if in.GoType == "string" {
+			if in.Required {
+				fmt.Fprintf(buf, "\tif in.%s == \"\" {\n\t\taddErr(%q, \"required\")\n\t}\n", fieldGo, in.Name)
+			}
+			if in.MinLength != nil {
+				fmt.Fprintf(buf, "\tif in.%s != \"\" && len(in.%s) < %d {\n\t\taddErr(%q, fmt.Sprintf(\"length must be >= %d\"))\n\t}\n", fieldGo, fieldGo, *in.MinLength, in.Name, *in.MinLength)
+			}
+			if in.MaxLength != nil {
+				fmt.Fprintf(buf, "\tif len(in.%s) > %d {\n\t\taddErr(%q, fmt.Sprintf(\"length must be <= %d\"))\n\t}\n", fieldGo, *in.MaxLength, in.Name, *in.MaxLength)
+			}
+			if len(in.Enum) > 0 {
+				quoted := make([]string, len(in.Enum))
+				for i, v := range in.Enum {
+					quoted[i] = strconv.Quote(v)
+				}
+				fmt.Fprintf(buf, "\tif in.%s != \"\" && !slices.Contains([]string{%s}, in.%s) {\n\t\taddErr(%q, \"must be one of: %s\")\n\t}\n",
+					fieldGo, strings.Join(quoted, ", "), fieldGo, in.Name, strings.Join(in.Enum, ", "))
+			}
+			if in.Pattern != "" {
+				fmt.Fprintf(buf, "\tif in.%s != \"\" {\n\t\tif ok, _ := regexp.MatchString(%q, in.%s); !ok {\n\t\t\taddErr(%q, \"does not match required pattern\")\n\t\t}\n\t}\n",
+					fieldGo, in.Pattern, fieldGo, in.Name)
+			}
+		} else if in.GoType == "int64" || in.GoType == "float64" {
+			if in.Required {
+				fmt.Fprintf(buf, "\tif in.%s == 0 {\n\t\taddErr(%q, \"required\")\n\t}\n", fieldGo, in.Name)
+			}
+			if in.Min != nil {
+				fmt.Fprintf(buf, "\tif in.%s != 0 && float64(in.%s) < %v {\n\t\taddErr(%q, fmt.Sprintf(\"must be >= %v\"))\n\t}\n", fieldGo, fieldGo, *in.Min, in.Name, *in.Min)
+			}
+			if in.Max != nil {
+				fmt.Fprintf(buf, "\tif float64(in.%s) > %v {\n\t\taddErr(%q, fmt.Sprintf(\"must be <= %v\"))\n\t}\n", fieldGo, *in.Max, in.Name, *in.Max)
+			}
+		} else if strings.HasPrefix(in.GoType, "[]") && in.Required {
+			fmt.Fprintf(buf, "\tif len(in.%s) == 0 {\n\t\taddErr(%q, \"required\")\n\t}\n", fieldGo, in.Name)
+		}
+	}
+	buf.WriteString("\tif len(errs) > 0 {\n\t\treturn &runtime.ValidationError{Fields: errs}\n\t}\n\treturn nil\n}\n\n")
+}
+
+func emitStepCall(buf *bytes.Buffer, surfaceName, opName string, st *compiler.CompiledStep, opPascal string, indent string, inErrgroup bool) error {
 	ctxVar := "ctx"
 	if inErrgroup {
 		ctxVar = "waveCtx"
@@ -348,6 +429,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 	}
 
 	stepVar := "step" + goExported(st.ID)
+	fmt.Fprintf(buf, "%sstepStart := time.Now()\n", indent)
 
 	// Capabilities step calls Core's gRPC facet.authz.v1.CapabilityService over the wire!
 	if st.Kind == compiler.StepKindCapabilities {
@@ -363,6 +445,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 		fmt.Fprintf(buf, "%s\tResource: %s,\n", indent, resGo)
 		fmt.Fprintf(buf, "%s\tActions:  []string{%s},\n", indent, strings.Join(actionsLit, ", "))
 		fmt.Fprintf(buf, "%s}))\n", indent)
+		emitObserveStep(buf, indent, ctxVar, surfaceName, opName, st.ID, "capabilities", "facet.authz.v1.CapabilityService/EvaluateCapabilities", st.Optional)
 		if st.Optional {
 			fmt.Fprintf(buf, "%sif err == nil && capResp != nil {\n%s\t%s = capResp.Msg.GetAllowed()\n%s}\n", indent, indent, stepVar, indent)
 		} else {
@@ -377,6 +460,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 
 	// RPC Step
 	reqType := fmt.Sprintf("%s.%s", st.ServiceRef.GoPackageAlias, st.Method.Input().Name())
+	target := st.ServiceRef.FullName + "/" + string(st.Method.Name())
 	fmt.Fprintf(buf, "%sreq := &%s{\n", indent, reqType)
 	for _, fieldName := range sortedMapKeys(st.With) {
 		ce := st.With[fieldName]
@@ -392,6 +476,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 	fmt.Fprintf(buf, "%s}\n", indent)
 	fmt.Fprintf(buf, "%sresp, err := b.Clients.%s.%s(%s, connect.NewRequest(req))\n",
 		indent, st.ServiceRef.ServiceName, st.Method.Name(), ctxVar)
+	emitObserveStep(buf, indent, ctxVar, surfaceName, opName, st.ID, "rpc", target, st.Optional)
 
 	if st.Optional {
 		fmt.Fprintf(buf, "%sif err == nil && resp != nil {\n%s\t%s = resp.Msg\n%s}\n", indent, indent, stepVar, indent)
@@ -404,6 +489,14 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 		}
 	}
 	return nil
+}
+
+func emitObserveStep(buf *bytes.Buffer, indent, ctxVar, surface, op, stepID, kind, target string, optional bool) {
+	fmt.Fprintf(buf, "%sif b.Observer != nil {\n", indent)
+	fmt.Fprintf(buf, "%s\tb.Observer.ObserveStep(%s, runtime.StepEvent{\n", indent, ctxVar)
+	fmt.Fprintf(buf, "%s\t\tSurface: %q, Operation: %q, StepID: %q, Kind: %q, Target: %q,\n", indent, surface, op, stepID, kind, target)
+	fmt.Fprintf(buf, "%s\t\tOptional: %v, Degraded: %v && err != nil, Duration: time.Since(stepStart), Err: err,\n", indent, optional, optional)
+	fmt.Fprintf(buf, "%s\t})\n%s}\n", indent, indent)
 }
 
 func castToProtoFieldType(fd protoreflect.FieldDescriptor, exprGo string) string {
@@ -420,16 +513,26 @@ func castToProtoFieldType(fd protoreflect.FieldDescriptor, exprGo string) string
 }
 
 func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
-	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, and sanitized errors.\n")
+	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, validation, and sanitized errors.\n")
 	buf.WriteString("func (b *BFF) RegisterHTTP(mux *http.ServeMux) {\n")
 	for _, op := range cs.Operations {
 		opPascal := goExported(op.Spec.Name)
 		method := strings.ToUpper(op.Spec.HTTP.Method)
 		pattern := fmt.Sprintf("%s %s", method, op.Spec.HTTP.Path)
 		pathParams := extractPathParams(op.Spec.HTTP.Path)
+		successStatus := op.Spec.HTTP.Status
+		if successStatus == 0 {
+			successStatus = http.StatusOK
+		}
 
 		fmt.Fprintf(buf, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", pattern)
 		fmt.Fprintf(buf, "\t\tctx, _ := runtime.StartHTTPTrace(w, r)\n")
+		if op.Spec.HTTP.Deprecated {
+			fmt.Fprintf(buf, "\t\tw.Header().Set(\"Deprecation\", \"true\")\n")
+		}
+		if op.Spec.HTTP.Sunset != "" {
+			fmt.Fprintf(buf, "\t\tw.Header().Set(\"Sunset\", %q)\n", op.Spec.HTTP.Sunset)
+		}
 		switch op.AuthMode {
 		case "public":
 			// no edge auth
@@ -473,9 +576,13 @@ func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 				}
 			}
 		}
+		fmt.Fprintf(buf, "\t\tif err := in.Validate(); err != nil {\n\t\t\truntime.WriteError(w, ctx, err)\n\t\t\treturn\n\t\t}\n")
 		fmt.Fprintf(buf, "\t\tout, err := b.%s(ctx, in)\n", opPascal)
 		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteError(w, ctx, err)\n\t\t\treturn\n\t\t}\n")
-		fmt.Fprintf(buf, "\t\truntime.WriteJSON(w, http.StatusOK, out)\n")
+		if op.Spec.HTTP.CacheControl != "" {
+			fmt.Fprintf(buf, "\t\tw.Header().Set(\"Cache-Control\", %q)\n", op.Spec.HTTP.CacheControl)
+		}
+		fmt.Fprintf(buf, "\t\truntime.WriteJSON(w, %d, out)\n", successStatus)
 		fmt.Fprintf(buf, "\t})\n")
 	}
 	buf.WriteString("}\n\n")
@@ -503,6 +610,13 @@ func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		fmt.Fprintf(buf, "\t\tName:        %q,\n", op.Spec.Name)
 		fmt.Fprintf(buf, "\t\tDescription: %q,\n", op.Spec.Description)
 		fmt.Fprintf(buf, "\t\tAuthMode:    %q,\n", op.AuthMode)
+		if len(op.RequiredScopes) > 0 {
+			quoted := make([]string, len(op.RequiredScopes))
+			for i, s := range op.RequiredScopes {
+				quoted[i] = strconv.Quote(s)
+			}
+			fmt.Fprintf(buf, "\t\tRequiredScopes: []string{%s},\n", strings.Join(quoted, ", "))
+		}
 		fmt.Fprintf(buf, "\t\tAnnotations: runtime.MCPToolAnnotations{\n")
 		fmt.Fprintf(buf, "\t\t\tReadOnlyHint:    %v,\n", readOnly)
 		fmt.Fprintf(buf, "\t\t\tDestructiveHint: %v,\n", destructive)
@@ -514,11 +628,7 @@ func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		fmt.Fprintf(buf, "\t\t\t\"properties\": map[string]any{\n")
 		reqFields := make([]string, 0, len(op.Inputs))
 		for _, in := range op.Inputs {
-			if in.JSONType == "array" {
-				fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": \"array\", \"items\": map[string]any{\"type\": %q}},\n", in.Name, in.JSONItemsType)
-			} else {
-				fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": %q},\n", in.Name, in.JSONType)
-			}
+			fmt.Fprintf(buf, "\t\t\t\t%q: %s,\n", in.Name, mcpInputPropertyLiteral(in))
 			reqFields = append(reqFields, strconv.Quote(in.Name))
 		}
 		fmt.Fprintf(buf, "\t\t\t},\n")
@@ -527,11 +637,44 @@ func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		fmt.Fprintf(buf, "\t\tHandler: func(ctx context.Context, rawArgs json.RawMessage) (any, error) {\n")
 		fmt.Fprintf(buf, "\t\t\tvar in %sInput\n", opPascal)
 		fmt.Fprintf(buf, "\t\t\tif len(rawArgs) > 0 {\n\t\t\t\tif err := json.Unmarshal(rawArgs, &in); err != nil {\n\t\t\t\t\treturn nil, err\n\t\t\t\t}\n\t\t\t}\n")
+		fmt.Fprintf(buf, "\t\t\tif err := in.Validate(); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
 		fmt.Fprintf(buf, "\t\t\treturn b.%s(ctx, in)\n", opPascal)
 		fmt.Fprintf(buf, "\t\t},\n")
 		fmt.Fprintf(buf, "\t})\n")
 	}
 	buf.WriteString("}\n\n")
+}
+
+func mcpInputPropertyLiteral(in *compiler.CompiledInputField) string {
+	var parts []string
+	if in.JSONType == "array" {
+		parts = append(parts, fmt.Sprintf("\"type\": \"array\", \"items\": map[string]any{\"type\": %q}", in.JSONItemsType))
+	} else {
+		parts = append(parts, fmt.Sprintf("\"type\": %q", in.JSONType))
+	}
+	if in.Min != nil {
+		parts = append(parts, fmt.Sprintf("\"minimum\": %v", *in.Min))
+	}
+	if in.Max != nil {
+		parts = append(parts, fmt.Sprintf("\"maximum\": %v", *in.Max))
+	}
+	if in.MinLength != nil {
+		parts = append(parts, fmt.Sprintf("\"minLength\": %d", *in.MinLength))
+	}
+	if in.MaxLength != nil {
+		parts = append(parts, fmt.Sprintf("\"maxLength\": %d", *in.MaxLength))
+	}
+	if in.Pattern != "" {
+		parts = append(parts, fmt.Sprintf("\"pattern\": %q", in.Pattern))
+	}
+	if len(in.Enum) > 0 {
+		q := make([]string, len(in.Enum))
+		for i, v := range in.Enum {
+			q[i] = strconv.Quote(v)
+		}
+		parts = append(parts, fmt.Sprintf("\"enum\": []string{%s}", strings.Join(q, ", ")))
+	}
+	return "map[string]any{" + strings.Join(parts, ", ") + "}"
 }
 
 // celToGo compiles a statically type-checked CEL AST into pure, zero-reflection Go code.

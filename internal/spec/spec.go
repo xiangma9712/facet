@@ -33,9 +33,39 @@ type ViewSpec struct {
 	Pick   map[string]string `yaml:"pick"`
 }
 
+// InputFieldSpec supports both concise scalar shorthand (`order_id: string`)
+// and validated mapping form (`{ type: int64, min: 1, max: 100 }`).
+type InputFieldSpec struct {
+	Type      string   `yaml:"type"`
+	Required  bool     `yaml:"required,omitempty"`
+	Min       *float64 `yaml:"min,omitempty"`
+	Max       *float64 `yaml:"max,omitempty"`
+	MinLength *int     `yaml:"min_length,omitempty"`
+	MaxLength *int     `yaml:"max_length,omitempty"`
+	Pattern   string   `yaml:"pattern,omitempty"`
+	Enum      []string `yaml:"enum,omitempty"`
+}
+
+func (f *InputFieldSpec) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		f.Type = value.Value
+		return nil
+	}
+	if value.Kind == yaml.MappingNode {
+		type rawInputField InputFieldSpec
+		var raw rawInputField
+		if err := value.Decode(&raw); err != nil {
+			return err
+		}
+		*f = InputFieldSpec(raw)
+		return nil
+	}
+	return fmt.Errorf("invalid input field spec at line %d: expected scalar type or mapping", value.Line)
+}
+
 type OperationSpec struct {
-	Name        string                     `yaml:"name"`
-	Description string                     `yaml:"description"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
 	// Auth controls edge authentication for this operation: "required" (default), "optional", or "public".
 	Auth string `yaml:"auth,omitempty"`
 	// Handler may be set to "custom" (Escape Hatch) to implement the operation body in Go
@@ -43,16 +73,20 @@ type OperationSpec struct {
 	Handler string                     `yaml:"handler,omitempty"`
 	HTTP    *HTTPSpec                  `yaml:"http,omitempty"`
 	MCP     *MCPSpec                   `yaml:"mcp,omitempty"`
-	Input   map[string]string          `yaml:"input"`
+	Input   map[string]InputFieldSpec  `yaml:"input"`
 	Steps   []StepSpec                 `yaml:"steps,omitempty"`
 	Output  map[string]OutputFieldSpec `yaml:"output"`
 }
 
 type HTTPSpec struct {
-	Method  string            `yaml:"method"`
-	Path    string            `yaml:"path"`
-	Query   []string          `yaml:"query,omitempty"`
-	Headers map[string]string `yaml:"headers,omitempty"`
+	Method       string            `yaml:"method"`
+	Path         string            `yaml:"path"`
+	Query        []string          `yaml:"query,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty"`
+	Status       int               `yaml:"status,omitempty"`
+	CacheControl string            `yaml:"cache_control,omitempty"`
+	Deprecated   bool              `yaml:"deprecated,omitempty"`
+	Sunset       string            `yaml:"sunset,omitempty"`
 }
 
 type MCPSpec struct {

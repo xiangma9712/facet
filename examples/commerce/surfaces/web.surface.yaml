@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../../schemas/surface.v1.schema.json
 version: v1
 surface: web
 package: webbff
@@ -33,8 +34,13 @@ operations:
       path: /api/orders
       query: [status, limit, cursor]
     input:
-      status: string
-      limit: int64
+      status:
+        type: string
+        enum: ["CONFIRMED", "SHIPPED", "CANCELLED"]
+      limit:
+        type: int64
+        min: 1
+        max: 100
       cursor: string
     steps:
       - id: list
@@ -54,6 +60,7 @@ operations:
     http:
       method: GET
       path: /api/orders/{order_id}
+      cache_control: "private, max-age=10"
     input:
       order_id: string
     steps:

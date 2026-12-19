@@ -44,6 +44,10 @@ components:
                     properties:
                         code:
                             type: string
+                        fields:
+                            additionalProperties:
+                                type: string
+                            type: object
                         message:
                             type: string
                         span_id:
@@ -146,6 +150,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/GetMeResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "401":
                     content:
                         application/json:
@@ -181,11 +191,17 @@ paths:
                   name: limit
                   required: false
                   schema:
+                    maximum: 100
+                    minimum: 1
                     type: integer
                 - in: query
                   name: status
                   required: false
                   schema:
+                    enum:
+                        - CONFIRMED
+                        - SHIPPED
+                        - CANCELLED
                     type: string
             responses:
                 "200":
@@ -194,6 +210,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ListOrdersResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "401":
                     content:
                         application/json:
@@ -231,6 +253,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/GetOrderPageResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "401":
                     content:
                         application/json:
@@ -274,6 +302,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/CancelOrderResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "401":
                     content:
                         application/json:
@@ -311,6 +345,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/BulkCancelOrdersResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "401":
                     content:
                         application/json:
@@ -342,6 +382,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/GetStatusResponse'
                     description: OK
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request (validation error)
                 "500":
                     content:
                         application/json:

@@ -184,6 +184,18 @@ func NewRemoteJWKSProvider(url string, client *http.Client) *RemoteJWKSProvider 
 	}
 }
 
+// Warmup fetches the remote JWKS eagerly during service startup to avoid cold-start failures.
+func (p *RemoteJWKSProvider) Warmup(ctx context.Context) error {
+	return p.refresh(ctx)
+}
+
+// Ready reports whether at least one valid public key is currently cached (useful for /readyz probes).
+func (p *RemoteJWKSProvider) Ready() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.keys) > 0
+}
+
 func (p *RemoteJWKSProvider) ResolveKey(ctx context.Context, kid string) (PublicKey, error) {
 	now := time.Now()
 	p.mu.RLock()

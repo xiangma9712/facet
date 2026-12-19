@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/xiangma9712/facet/internal/compiler"
@@ -28,6 +29,10 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 						"message":  map[string]any{"type": "string"},
 						"trace_id": map[string]any{"type": "string"},
 						"span_id":  map[string]any{"type": "string"},
+						"fields": map[string]any{
+							"type":                 "object",
+							"additionalProperties": map[string]any{"type": "string"},
+						},
 					},
 					"required": []string{"code", "message"},
 				},
@@ -103,7 +108,7 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 				params = append(params, map[string]any{
 					"name":     hdrName,
 					"in":       "header",
-					"required": false,
+					"required": in.Required,
 					"schema":   inSchema,
 				})
 				continue
@@ -113,7 +118,7 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 				params = append(params, map[string]any{
 					"name":     in.Name,
 					"in":       "query",
-					"required": false,
+					"required": in.Required,
 					"schema":   inSchema,
 				})
 				continue
@@ -122,12 +127,24 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 			bodyReq = append(bodyReq, in.Name)
 		}
 
+		successCode := "200"
+		if op.Spec.HTTP.Status > 0 {
+			successCode = strconv.Itoa(op.Spec.HTTP.Status)
+		}
 		responses := map[string]any{
-			"200": map[string]any{
+			successCode: map[string]any{
 				"description": "OK",
 				"content": map[string]any{
 					"application/json": map[string]any{
 						"schema": map[string]any{"$ref": "#/components/schemas/" + respSchemaName},
+					},
+				},
+			},
+			"400": map[string]any{
+				"description": "Bad Request (validation error)",
+				"content": map[string]any{
+					"application/json": map[string]any{
+						"schema": map[string]any{"$ref": "#/components/schemas/ErrorResponse"},
 					},
 				},
 			},
@@ -163,6 +180,9 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 			"operationId": op.Spec.Name,
 			"summary":     op.Spec.Description,
 			"responses":   responses,
+		}
+		if op.Spec.HTTP.Deprecated {
+			opDoc["deprecated"] = true
 		}
 		if op.AuthMode == "public" {
 			opDoc["security"] = []any{}
@@ -223,13 +243,29 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 }
 
 func inputFieldOpenAPISchema(in *compiler.CompiledInputField) map[string]any {
+	s := map[string]any{"type": in.JSONType}
 	if in.JSONType == "array" {
-		return map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": in.JSONItemsType},
-		}
+		s["items"] = map[string]any{"type": in.JSONItemsType}
 	}
-	return map[string]any{"type": in.JSONType}
+	if in.Min != nil {
+		s["minimum"] = *in.Min
+	}
+	if in.Max != nil {
+		s["maximum"] = *in.Max
+	}
+	if in.MinLength != nil {
+		s["minLength"] = *in.MinLength
+	}
+	if in.MaxLength != nil {
+		s["maxLength"] = *in.MaxLength
+	}
+	if in.Pattern != "" {
+		s["pattern"] = in.Pattern
+	}
+	if len(in.Enum) > 0 {
+		s["enum"] = in.Enum
+	}
+	return s
 }
 
 func outputFieldOpenAPISchema(out *compiler.CompiledOutputField) map[string]any {

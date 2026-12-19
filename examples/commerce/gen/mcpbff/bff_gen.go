@@ -32,6 +32,7 @@ type BFF struct {
 	Clients   Clients
 	Adapter   auth.AuthAdapter
 	Exchanger auth.TokenExchanger
+	Observer  runtime.StepObserver
 }
 
 func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {
@@ -75,6 +76,11 @@ type ListOrdersInput struct {
 	Status string `json:"status"`
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in ListOrdersInput) Validate() error {
+	return nil
+}
+
 type ListOrdersOutput struct {
 	NextCursor string       `json:"next_cursor"`
 	Orders     []OrderBrief `json:"orders"`
@@ -85,10 +91,17 @@ func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOut
 	var stepList *commercev1.ListOrdersResponse
 
 	// Wave 0
+	stepStart := time.Now()
 	req := &commercev1.ListOrdersRequest{
 		Status: in.Status,
 	}
 	resp, err := b.Clients.OrderService.ListOrders(ctx, connect.NewRequest(req))
+	if b.Observer != nil {
+		b.Observer.ObserveStep(ctx, runtime.StepEvent{
+			Surface: "mcp", Operation: "list_orders", StepID: "list", Kind: "rpc", Target: "examples.commerce.v1.OrderService/ListOrders",
+			Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+		})
+	}
 	if err != nil {
 		return ListOrdersOutput{}, err
 	}
@@ -102,6 +115,11 @@ func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOut
 
 type GetOrderOverviewInput struct {
 	OrderId string `json:"order_id"`
+}
+
+// Validate checks declarative input constraints from the Surface Spec.
+func (in GetOrderOverviewInput) Validate() error {
+	return nil
 }
 
 type GetOrderOverviewOutput struct {
@@ -120,10 +138,17 @@ func (b *BFF) GetOrderOverview(ctx context.Context, in GetOrderOverviewInput) (G
 	{
 		g, waveCtx := errgroup.WithContext(ctx)
 		g.Go(func() error {
+			stepStart := time.Now()
 			req := &commercev1.GetOrderRequest{
 				Id: in.OrderId,
 			}
 			resp, err := b.Clients.OrderService.GetOrder(waveCtx, connect.NewRequest(req))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(waveCtx, runtime.StepEvent{
+					Surface: "mcp", Operation: "get_order_overview", StepID: "order", Kind: "rpc", Target: "examples.commerce.v1.OrderService/GetOrder",
+					Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -133,10 +158,17 @@ func (b *BFF) GetOrderOverview(ctx context.Context, in GetOrderOverviewInput) (G
 		g.Go(func() error {
 			stepCtx, cancel := context.WithTimeout(waveCtx, 800*time.Millisecond)
 			defer cancel()
+			stepStart := time.Now()
 			req := &commercev1.GetShippingStatusRequest{
 				OrderId: in.OrderId,
 			}
 			resp, err := b.Clients.ShippingService.GetShippingStatus(stepCtx, connect.NewRequest(req))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(stepCtx, runtime.StepEvent{
+					Surface: "mcp", Operation: "get_order_overview", StepID: "shipping", Kind: "rpc", Target: "examples.commerce.v1.ShippingService/GetShippingStatus",
+					Optional: true, Degraded: true && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err == nil && resp != nil {
 				stepShipping = resp.Msg
 			}
@@ -148,10 +180,17 @@ func (b *BFF) GetOrderOverview(ctx context.Context, in GetOrderOverviewInput) (G
 	}
 
 	// Wave 1
+	stepStart := time.Now()
 	req := &commercev1.GetCustomerRequest{
 		Id: stepOrder.GetOrder().GetCustomerId(),
 	}
 	resp, err := b.Clients.CustomerService.GetCustomer(ctx, connect.NewRequest(req))
+	if b.Observer != nil {
+		b.Observer.ObserveStep(ctx, runtime.StepEvent{
+			Surface: "mcp", Operation: "get_order_overview", StepID: "customer", Kind: "rpc", Target: "examples.commerce.v1.CustomerService/GetCustomer",
+			Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+		})
+	}
 	if err != nil {
 		return GetOrderOverviewOutput{}, err
 	}
@@ -174,6 +213,11 @@ type CancelOrderInput struct {
 	Reason  string `json:"reason"`
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in CancelOrderInput) Validate() error {
+	return nil
+}
+
 type CancelOrderOutput struct {
 	Order OrderBrief `json:"order"`
 }
@@ -183,11 +227,18 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 	var stepRes *commercev1.CancelOrderResponse
 
 	// Wave 0
+	stepStart := time.Now()
 	req := &commercev1.CancelOrderRequest{
 		Id:     in.OrderId,
 		Reason: in.Reason,
 	}
 	resp, err := b.Clients.OrderService.CancelOrder(ctx, connect.NewRequest(req))
+	if b.Observer != nil {
+		b.Observer.ObserveStep(ctx, runtime.StepEvent{
+			Surface: "mcp", Operation: "cancel_order", StepID: "res", Kind: "rpc", Target: "examples.commerce.v1.OrderService/CancelOrder",
+			Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+		})
+	}
 	if err != nil {
 		return CancelOrderOutput{}, err
 	}
@@ -201,9 +252,10 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 // RegisterMCP registers all compiled operations as strongly-typed MCP tools.
 func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 	srv.RegisterTool(runtime.MCPTool{
-		Name:        "list_orders",
-		Description: "List up to 2 recent orders for the user (capped to keep LLM context compact).",
-		AuthMode:    "required",
+		Name:           "list_orders",
+		Description:    "List up to 2 recent orders for the user (capped to keep LLM context compact).",
+		AuthMode:       "required",
+		RequiredScopes: []string{"orders:read"},
 		Annotations: runtime.MCPToolAnnotations{
 			ReadOnlyHint:    true,
 			DestructiveHint: false,
@@ -224,13 +276,17 @@ func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 					return nil, err
 				}
 			}
+			if err := in.Validate(); err != nil {
+				return nil, err
+			}
 			return b.ListOrders(ctx, in)
 		},
 	})
 	srv.RegisterTool(runtime.MCPTool{
-		Name:        "get_order_overview",
-		Description: "Get a concise summary of an order including customer display name and shipping status.",
-		AuthMode:    "required",
+		Name:           "get_order_overview",
+		Description:    "Get a concise summary of an order including customer display name and shipping status.",
+		AuthMode:       "required",
+		RequiredScopes: []string{"customers:read", "orders:read", "shipping:read"},
 		Annotations: runtime.MCPToolAnnotations{
 			ReadOnlyHint:    true,
 			DestructiveHint: false,
@@ -251,13 +307,17 @@ func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 					return nil, err
 				}
 			}
+			if err := in.Validate(); err != nil {
+				return nil, err
+			}
 			return b.GetOrderOverview(ctx, in)
 		},
 	})
 	srv.RegisterTool(runtime.MCPTool{
-		Name:        "cancel_order",
-		Description: "Cancel an existing order. Requires explicit user confirmation before execution.",
-		AuthMode:    "required",
+		Name:           "cancel_order",
+		Description:    "Cancel an existing order. Requires explicit user confirmation before execution.",
+		AuthMode:       "required",
+		RequiredScopes: []string{"orders:cancel"},
 		Annotations: runtime.MCPToolAnnotations{
 			ReadOnlyHint:    false,
 			DestructiveHint: true,
@@ -278,6 +338,9 @@ func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 				if err := json.Unmarshal(rawArgs, &in); err != nil {
 					return nil, err
 				}
+			}
+			if err := in.Validate(); err != nil {
+				return nil, err
 			}
 			return b.CancelOrder(ctx, in)
 		},

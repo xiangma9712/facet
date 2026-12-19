@@ -177,7 +177,7 @@ func (v *Verifier) VerifyContext(ctx context.Context, token string) (*Principal,
 	if hdr.Kid == "" {
 		return nil, fmt.Errorf("%w: missing kid header", ErrInvalidToken)
 	}
-	if hdr.Alg != AlgES384 && hdr.Alg != AlgMLDSA65 {
+	if !IsAlgorithmRegistered(hdr.Alg) {
 		return nil, fmt.Errorf("%w: %q", ErrDisallowedAlg, hdr.Alg)
 	}
 

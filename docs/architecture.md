@@ -1,51 +1,61 @@
 # Facet Architecture & Design RFC
 
-Facet is a Go + Buf compiler and lightweight runtime that projects a single **Protobuf Core gRPC service** (owning consistent business logic and authorization) into multiple **separate-process, type-safe, authz-enforced BFF surfaces** — Web, Mobile, External API, Internal gRPC, and MCP (Model Context Protocol for AI Agents).
+Facet is a **golden path for building presentation-agnostic Core components** in Go + Buf and projecting them onto separate-process, type-safe, authz-enforced BFF surfaces — Web, Mobile, External API, Internal gRPC, and MCP (Model Context Protocol for AI Agents).
 
 ---
 
 ## 1. Core Design Principles
 
-1. **Core `.proto` stays pure**: Core protobuf files describe domain RPCs and minimal Core authorization contracts (`facet.authz.v1.rule`). They never accumulate Web UI routing, Mobile payload quirks, or MCP prompt hints.
-2. **Process isolation between BFF and Core**: BFFs run as separate edge processes talking **native gRPC over HTTP/2 (`h2c` / TLS)** to Core. Even UI capability flags (`can_cancel`, `can_delete`) are evaluated via Core's `facet.authz.v1.CapabilityService` gRPC RPC rather than sharing DB/policy handles with BFFs.
-3. **Compile-time safety over runtime surprises**: Surface Specs are statically compiled against Core Protobuf descriptors via `protocompile` + `cel-go`:
+1. **Presentation-agnostic Core**: Core `.proto` files define domain RPCs and minimal Core authorization contracts (`facet.authz.v1.rule`). They never accumulate Web UI routing, Mobile payload quirks, or MCP prompt hints.
+2. **Process isolation between BFF and Core**: BFFs run as separate edge processes talking **native gRPC over HTTP/2 (`TLS/mTLS` in production, `h2c` only for local dev or mTLS service meshes)**. Even UI capability flags (`can_cancel`, `can_delete`) are evaluated via Core's `facet.authz.v1.CapabilityService` gRPC RPC rather than sharing DB/policy handles with BFFs.
+3. **Compile-time safety over runtime surprises**: Surface Specs compile against either a `.proto` source directory or a `buf build` binary `FileDescriptorSet` (`.binpb`):
    - Field typos, type mismatches, and DAG cycles fail at build time.
    - Repeated message projections (`repeated Order` → `[]OrderSummary`) and optional `max_items` caps are type-checked automatically.
    - Authz surface violations (`scope_ceiling`, `AI_AGENT_POLICY`, `auth: public` calling authenticated Core RPCs) fail at compile time.
-   - `facet breaking` detects surface-level breaking changes across spec versions; `facet openapi` emits OpenAPI 3.1.0 for client SDKs.
-4. **Readable, reflection-free Go output**: Facet generates idiomatic Go code plugging into `net/http` and `connectrpc.com/connect`.
+   - `facet breaking` detects surface-level breaking changes across spec versions; `facet openapi` emits OpenAPI 3.1.0 with declarative input constraints; `schemas/surface.v1.schema.json` powers IDE autocomplete.
+4. **Readable, reflection-free Go output with an Escape Hatch**: Facet emits idiomatic Go plugging into `net/http` and `connectrpc.com/connect`. Operations marked `handler: custom` generate a typed `CustomHandlers` interface while Facet continues owning routing, auth, validation, Token Exchange, and OpenAPI.
 
 ---
 
-## 2. Token Exchange, Cryptography & 3-Hour Automatic Key Rotation
+## 2. Non-Goals
+
+- **Not a generic API Gateway or arbitrary external REST aggregator**: Facet intentionally omits direct bundling of third-party REST APIs in Surface Specs. External integrations belong behind a Core domain gRPC adapter (Anti-Corruption Layer) so Authz, caching, and auditing stay uniform — or inside a `handler: custom` Escape Hatch when truly surface-specific.
+- **Not an Authorization Engine or Identity Provider**: Facet defines the contract, propagation, and enforcement hooks; teams plug in OpenFGA/SpiceDB/Cedar/SQL for resource authz and Cookie/OIDC/API Key/MCP OAuth 2.1 for edge auth.
+- **Not a replacement for TLS/mTLS**: `h2c` helpers simplify local development and service-mesh deployments, but untrusted internal networks must run HTTP/2 over TLS or mTLS so short-lived internal tokens are never sent in plaintext.
+
+---
+
+## 3. Token Exchange, Cryptography & 3-Hour Automatic Key Rotation
 
 Every BFF terminates surface-specific authentication (`AuthAdapter` / `ChainAdapters`) and exchanges it for a **short-lived internal token** (`Principal`, default TTL 60s) sent over gRPC metadata (`X-Facet-Internal-Token`):
 
-- **Default Algorithm — ES384**: ECDSA over NIST P-384 with SHA-384 (RFC 7518 JWS).
-- **Post-Quantum Opt-In — ML-DSA-65**: NIST FIPS 204 lattice-based signatures (`auth.WithAlgorithm(auth.AlgMLDSA65)`), serialized in JWKS using JOSE `AKP` (`kty: "AKP"`).
+- **Default Algorithm — ES384 (Zero External Crypto Deps)**: ECDSA over NIST P-384 with SHA-384 (RFC 7518 JWS), implemented purely with Go's standard library.
+- **Post-Quantum Opt-In — ML-DSA-65**: Isolated in `pkg/auth/pqc` (NIST FIPS 204 via `cloudflare/circl`, enabled via blank import `_ "github.com/xiangma9712/facet/pkg/auth/pqc"`), serialized in JWKS using JOSE `AKP` (`kty: "AKP"`).
 - **`kid` + 3-Hour Automatic Rotation**: Each BFF runs a `RotatingKeyManager` (`DefaultRotationInterval = 3h`, retaining the previous key for zero-downtime overlap) and exposes `/.well-known/jwks.json`.
-- **Core Verification**: Core's `Verifier` resolves keys dynamically via `RemoteJWKSProvider` (auto-refreshing on unknown `kid` with DoS cooldown) and enforces:
-  - Issuer → `AllowedSurface` pinning (an MCP key cannot mint a Web/Internal token)
-  - Issuer → `ScopeCeiling` enforcement (defense-in-depth alongside edge attenuation)
-  - Issuer → `AllowedAlgs` pinning (prevents algorithm downgrade/confusion)
+- **Core Verification**: `RemoteJWKSProvider` supports startup `Warmup(ctx)` and `Ready()` for `/readyz` probes, auto-refreshes on unknown `kid` (with DoS cooldown), and pins each issuer to:
+  - `AllowedSurface` (an MCP key cannot mint a Web/Internal token)
+  - `ScopeCeiling` (defense-in-depth alongside edge attenuation)
+  - `AllowedAlgs` (prevents algorithm downgrade/confusion)
 
 ---
 
-## 3. Core Authorization, Context Witness Guard & Audit Trail
+## 4. Core Authorization, Context Witness Guard & Observability
 
 Core evaluates every request as an intersection:
 
 $$\text{Allowed} = \text{TokenScope}(\text{scopes}, \text{action}) \;\land\; \text{ResourceAuthz}(\text{sub}, \text{tenant}, \text{action}, \text{resource}) \;\land\; \text{ActorPolicy}(\text{act}, \text{assurance})$$
 
 - **Default-Deny**: Any Core RPC missing `(facet.authz.v1.rule)` is rejected.
-- **Context Witness Guard**: For RPCs with `RESOURCE_CHECK_REQUIRED`, the Core Interceptor injects a mutable witness into `ctx`. If the handler returns without calling `authz.Require(ctx, ...)`, the interceptor discards the response and returns `CodeInternal` (which BFFs sanitize to a safe message + `trace_id`/`span_id`).
-- **Native W3C Trace Context (zero OTel dependency)**: `pkg/tracectx` handles `traceparent` / `tracestate` and parent/child `span_id` propagation out of the box across HTTP/MCP edges, parallel BFF→Core gRPC calls, and Core handlers — remaining 100% wire-compatible if you later opt in to OpenTelemetry.
-- **Uniform Audit Trail**: `authz.WithAuditSink(...)` records every allow/deny decision with `Surface`, `Subject`, `ActorID`, `ActorKind`, `TenantID`, `TokenID`, `TraceID`, `SpanID`, `ParentSpanID`, `Procedure`, and latency.
+- **Context Witness Guard**: For RPCs with `RESOURCE_CHECK_REQUIRED`, the Core Interceptor injects a mutable witness into `ctx`. If the handler returns without calling `authz.Require(ctx, ...)`, the interceptor discards the response and returns `CodeInternal` (sanitized by BFFs with `trace_id`/`span_id`).
+  - *List query best practice*: For `List*` RPCs, calling `authz.Require` satisfies tenant/collection-level admission, while handlers must still scope SQL/store queries by `principal.TenantID` and `principal.Subject` (or Row-Level Security / OpenFGA `ListObjects`).
+- **Native W3C Trace Context (zero OTel dependency)**: `pkg/tracectx` handles `traceparent` / `tracestate` and parent/child `span_id` propagation across HTTP/MCP edges, parallel BFF→Core gRPC calls, and Core handlers — 100% wire-compatible with OpenTelemetry.
+- **Audit Trail & BFF `StepObserver`**: `authz.WithAuditSink(...)` records Core allow/deny decisions with `TraceID`, `SpanID`, `ParentSpanID`, `Surface`, `Subject`, `ActorID`, `TenantID`, and `TokenID`. `BFF.Observer` (`runtime.StepObserver`) tracks per-step latency and `Degraded: true` fallback events on `on_error: optional` steps.
 
 ---
 
-## 4. Edge Auth, Cryptographic Confirmation & Escape Hatch
+## 5. Edge Auth, Input Validation & One-Time MCP Confirmation
 
 - **RFC 9728 Challenges**: Returning `*auth.ChallengeError` emits `WWW-Authenticate` headers on HTTP `401` for automatic MCP OAuth 2.1 discovery.
-- **Cryptographic Confirmation (`SignedConfirmationTicket`)**: Destructive MCP tools verify a host/IdP-signed ES384 or ML-DSA-65 ticket bound to `(subject, tool_name, sha256(canonical_args), exp)` before promoting `AssuranceUserConfirmed`. Missing confirmation returns structured recovery hints (`error_code: "confirmation_required"`).
-- **Escape Hatch (`handler: custom`)**: Operations needing imperative logic (e.g. partial-failure batch operations or `auth: public` / `auth: optional` endpoints) emit a typed `CustomHandlers` interface wired into `NewBFF(...)` while Facet continues managing routing, auth, Token Exchange, and OpenAPI generation.
+- **Dynamic MCP `tools/list` Filtering**: When an `Authorization` header is present (or `FilterToolsByAuth` is enabled), `tools/list` hides tools whose `RequiredScopes` are missing from the caller's `Principal`.
+- **One-Time Cryptographic Confirmation (`SignedConfirmationTicket` + `NonceStore`)**: Destructive MCP tools verify a host/IdP-signed ticket bound to `(jti, subject, tool_name, sha256(canonical_args), exp)`. With a `NonceStore` configured (`InMemoryNonceStore` or Redis/DB-backed for multi-replica BFFs), replayed tickets are rejected with `ErrConfirmationReplayed`. Missing confirmation returns structured recovery hints (`error_code: "confirmation_required"`).
+- **Declarative Input Validation**: Constraints on `input` fields (`required`, `min`, `max`, `min_length`, `max_length`, `pattern`, `enum`) generate `<Op>Input.Validate()` returning HTTP `400` with per-field errors and propagate into OpenAPI 3.1 and MCP `inputSchema`.

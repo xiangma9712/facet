@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -26,21 +27,25 @@ type MCPTool struct {
 	InputSchema         map[string]any                                                `json:"inputSchema"`
 	Annotations         MCPToolAnnotations                                            `json:"annotations,omitempty"`
 	AuthMode            string                                                        `json:"-"` // "required" (default), "optional", or "public"
+	RequiredScopes      []string                                                      `json:"-"`
 	RequireConfirmation bool                                                          `json:"-"`
 	Handler             func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
 }
 
 // MCPServer serves a lightweight JSON-RPC 2.0 MCP endpoint over HTTP (Streamable HTTP style)
-// with built-in Token Exchange, RFC 9728 WWW-Authenticate challenges, and cryptographic
-// ConfirmationVerifier enforcement for destructive AI agent tools.
+// with built-in Token Exchange, RFC 9728 WWW-Authenticate challenges, cryptographic
+// ConfirmationVerifier enforcement, and optional scope-based tools/list filtering.
 type MCPServer struct {
 	ServerName           string
 	Version              string
 	Adapter              auth.AuthAdapter
 	Exchanger            auth.TokenExchanger
 	ConfirmationVerifier auth.ConfirmationVerifier
-	tools                map[string]MCPTool
-	toolOrder            []string
+	// FilterToolsByAuth hides tools whose RequiredScopes are missing from the caller's
+	// Principal (and hides auth: required tools from unauthenticated callers).
+	FilterToolsByAuth bool
+	tools             map[string]MCPTool
+	toolOrder         []string
 }
 
 func NewMCPServer(name, version string, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *MCPServer {
@@ -120,9 +125,22 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 	case "tools/list":
+		var principal *auth.Principal
+		if s.FilterToolsByAuth || r.Header.Get("Authorization") != "" {
+			var err error
+			_, principal, err = ExchangeOptionalRequestContext(r.Context(), r, s.Adapter, s.Exchanger, auth.ExchangeOptions{})
+			if err != nil {
+				WriteAuthError(w, err)
+				return
+			}
+		}
 		list := make([]MCPTool, 0, len(s.toolOrder))
 		for _, name := range s.toolOrder {
-			list = append(list, s.tools[name])
+			tool := s.tools[name]
+			if !toolVisible(tool, principal, s.FilterToolsByAuth) {
+				continue
+			}
+			list = append(list, tool)
 		}
 		WriteJSON(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -282,11 +300,33 @@ func (s *MCPServer) authenticateToolCall(r *http.Request, tool MCPTool, params m
 	return ctx, nil
 }
 
+func toolVisible(tool MCPTool, principal *auth.Principal, strictAuth bool) bool {
+	if principal == nil {
+		if strictAuth {
+			return tool.AuthMode == "public" || tool.AuthMode == "optional"
+		}
+		return true
+	}
+	for _, scope := range tool.RequiredScopes {
+		if !principal.HasScope(scope) {
+			return false
+		}
+	}
+	return true
+}
+
 func sanitizeMCPError(tool MCPTool, rawArgs json.RawMessage, sc tracectx.SpanContext, err error) (string, map[string]any) {
 	hint := map[string]any{
 		"tool":     tool.Name,
 		"trace_id": sc.TraceID,
 		"span_id":  sc.SpanID,
+	}
+	var ve *ValidationError
+	if errors.As(err, &ve) {
+		hint["error_code"] = "invalid_argument"
+		hint["message"] = ve.Error()
+		hint["fields"] = ve.Fields
+		return ve.Error(), hint
 	}
 	code := connect.CodeOf(err)
 	hint["error_code"] = code.String()

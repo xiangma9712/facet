@@ -22,6 +22,7 @@ import (
 	"github.com/xiangma9712/facet/gen/proto/examples/commerce/v1/commercev1connect"
 	"github.com/xiangma9712/facet/gen/proto/facet/authz/v1/authzv1connect"
 	"github.com/xiangma9712/facet/pkg/auth"
+	_ "github.com/xiangma9712/facet/pkg/auth/pqc"
 	"github.com/xiangma9712/facet/pkg/authz"
 	"github.com/xiangma9712/facet/pkg/runtime"
 )
@@ -168,7 +169,10 @@ func main() {
 		ShippingService: shippingClient,
 	}, mcpAdapter, mcpExchanger)
 	mcpRuntime := runtime.NewMCPServer("commerce-mcp", "0.1.0", mcpAdapter, mcpExchanger)
-	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{KeyProvider: confirmKeys}
+	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{
+		KeyProvider: confirmKeys,
+		NonceStore:  auth.NewInMemoryNonceStore(),
+	}
 	mcp.RegisterMCP(mcpRuntime)
 	mcpSrv := httptest.NewServer(mcpRuntime)
 	defer mcpSrv.Close()

@@ -47,11 +47,12 @@ type CompiledViewField struct {
 }
 
 type CompiledOperation struct {
-	Spec     spec.OperationSpec
-	AuthMode string // "required", "optional", or "public"
-	IsCustom bool
-	Inputs   []*CompiledInputField
-	Steps    map[string]*CompiledStep
+	Spec           spec.OperationSpec
+	AuthMode       string // "required", "optional", or "public"
+	IsCustom       bool
+	RequiredScopes []string // sorted unique scopes required by this operation's RPC steps
+	Inputs         []*CompiledInputField
+	Steps          map[string]*CompiledStep
 	// Waves groups steps into parallel execution waves computed via topological sort.
 	// Every step in Waves[i] depends only on inputs or steps in Waves[0..i-1].
 	Waves  [][]*CompiledStep
@@ -64,6 +65,15 @@ type CompiledInputField struct {
 	GoType        string
 	JSONType      string
 	JSONItemsType string // populated when JSONType == "array"
+
+	// Optional validation constraints from InputFieldSpec.
+	Required  bool
+	Min       *float64
+	Max       *float64
+	MinLength *int
+	MaxLength *int
+	Pattern   string
+	Enum      []string
 }
 
 type StepKind string

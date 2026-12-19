@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
 var (
 	ErrConfirmationRequired = errors.New("user confirmation token required")
 	ErrConfirmationInvalid  = errors.New("invalid user confirmation token")
+	ErrConfirmationReplayed = errors.New("user confirmation token already used")
 )
 
 // ConfirmationRequest holds the context verified before promoting AssuranceUserConfirmed.
@@ -40,9 +42,49 @@ func (f ConfirmationVerifierFunc) VerifyConfirmation(ctx context.Context, req Co
 	return f(ctx, req)
 }
 
+// NonceStore tracks consumed confirmation ticket JTIs to guarantee one-time use
+// for non-idempotent destructive actions (e.g. refunds, charges, order cancellation).
+type NonceStore interface {
+	// Consume atomically records jti until expiresAt.
+	// It returns (true, nil) on first use and (false, nil) if jti was already consumed.
+	Consume(ctx context.Context, jti string, expiresAt time.Time) (bool, error)
+}
+
+// InMemoryNonceStore is a thread-safe in-memory NonceStore suitable for single-instance
+// deployments and tests. For multi-replica BFFs, plug in a Redis/DB-backed NonceStore.
+type InMemoryNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+	now  func() time.Time
+}
+
+func NewInMemoryNonceStore() *InMemoryNonceStore {
+	return &InMemoryNonceStore{
+		seen: make(map[string]time.Time),
+		now:  time.Now,
+	}
+}
+
+func (s *InMemoryNonceStore) Consume(_ context.Context, jti string, expiresAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().UTC()
+	for k, exp := range s.seen {
+		if exp.Before(now) {
+			delete(s.seen, k)
+		}
+	}
+	if _, exists := s.seen[jti]; exists {
+		return false, nil
+	}
+	s.seen[jti] = expiresAt.UTC()
+	return true, nil
+}
+
 // ConfirmationClaims binds a host/IdP-issued confirmation ticket to a specific
-// subject, tool name, canonical arguments digest, and short expiration.
+// subject, tool name, canonical arguments digest, unique jti, and short expiration.
 type ConfirmationClaims struct {
+	JTI       string `json:"jti"`
 	Subject   string `json:"sub"`
 	ToolName  string `json:"tool"`
 	ArgsHash  string `json:"args_sha256"`
@@ -66,13 +108,14 @@ func CanonicalArgsHash(rawArgs json.RawMessage) (string, error) {
 }
 
 // SignedConfirmationTicket verifies ES384 or ML-DSA-65 signed confirmation tickets
-// resolved via KeyProvider (supporting kid + key rotation).
+// resolved via KeyProvider (supporting kid + key rotation) and optional one-time NonceStore.
 type SignedConfirmationTicket struct {
 	KeyProvider KeyProvider
+	NonceStore  NonceStore
 	Now         func() time.Time
 }
 
-// MintConfirmationTicket signs a short-lived confirmation ticket using the active key
+// MintConfirmationTicket signs a short-lived one-time confirmation ticket using the active key
 // from keys (ES384 default or ML-DSA-65 PQC opt-in).
 func MintConfirmationTicket(keys *RotatingKeyManager, subject, toolName string, rawArgs json.RawMessage, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
@@ -86,11 +129,16 @@ func MintConfirmationTicket(keys *RotatingKeyManager, subject, toolName string, 
 	if err != nil {
 		return "", err
 	}
+	jti, err := randomHex(12)
+	if err != nil {
+		return "", err
+	}
 	hdrBytes, err := json.Marshal(jwtHeader{Alg: k.Alg, Typ: "JWT", Kid: k.KID})
 	if err != nil {
 		return "", err
 	}
 	claims := ConfirmationClaims{
+		JTI:       jti,
 		Subject:   subject,
 		ToolName:  toolName,
 		ArgsHash:  hash,
@@ -108,7 +156,8 @@ func MintConfirmationTicket(keys *RotatingKeyManager, subject, toolName string, 
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-// VerifyConfirmation validates the kid/alg, signature, expiration, subject, tool name, and arguments digest.
+// VerifyConfirmation validates the kid/alg, signature, expiration, subject, tool name,
+// arguments digest, and optional one-time NonceStore consumption.
 func (v *SignedConfirmationTicket) VerifyConfirmation(ctx context.Context, req ConfirmationRequest) error {
 	if req.ConfirmationToken == "" {
 		return ErrConfirmationRequired
@@ -169,6 +218,18 @@ func (v *SignedConfirmationTicket) VerifyConfirmation(ctx context.Context, req C
 	}
 	if claims.ArgsHash != expectedHash {
 		return fmt.Errorf("%w: arguments tampered (hash mismatch)", ErrConfirmationInvalid)
+	}
+	if v.NonceStore != nil {
+		if claims.JTI == "" {
+			return fmt.Errorf("%w: missing jti for replay protection", ErrConfirmationInvalid)
+		}
+		ok, err := v.NonceStore.Consume(ctx, claims.JTI, time.Unix(claims.ExpiresAt, 0))
+		if err != nil {
+			return fmt.Errorf("%w: nonce store error: %v", ErrConfirmationInvalid, err)
+		}
+		if !ok {
+			return ErrConfirmationReplayed
+		}
 	}
 	return nil
 }

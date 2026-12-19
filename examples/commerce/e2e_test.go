@@ -22,6 +22,7 @@ import (
 	"github.com/xiangma9712/facet/gen/proto/examples/commerce/v1/commercev1connect"
 	"github.com/xiangma9712/facet/gen/proto/facet/authz/v1/authzv1connect"
 	"github.com/xiangma9712/facet/pkg/auth"
+	_ "github.com/xiangma9712/facet/pkg/auth/pqc"
 	"github.com/xiangma9712/facet/pkg/authz"
 	"github.com/xiangma9712/facet/pkg/runtime"
 	"github.com/xiangma9712/facet/pkg/tracectx"
@@ -38,6 +39,8 @@ type testStack struct {
 	confirmKeys *auth.RotatingKeyManager
 	auditMu     sync.Mutex
 	auditEvents []authz.AuditEvent
+	stepMu      sync.Mutex
+	stepEvents  []runtime.StepEvent
 	cleanup     func()
 }
 
@@ -64,6 +67,13 @@ func newTestStack(t *testing.T) *testStack {
 	webProvider.RefreshCooldown = 0
 	mcpProvider := auth.NewRemoteJWKSProvider(mcpJWKSSrv.URL, mcpJWKSSrv.Client())
 	mcpProvider.RefreshCooldown = 0
+
+	if err := webProvider.Warmup(context.Background()); err != nil || !webProvider.Ready() {
+		t.Fatalf("webProvider warmup failed (ready=%v): %v", webProvider.Ready(), err)
+	}
+	if err := mcpProvider.Warmup(context.Background()); err != nil || !mcpProvider.Ready() {
+		t.Fatalf("mcpProvider warmup failed (ready=%v): %v", mcpProvider.Ready(), err)
+	}
 
 	ts := &testStack{
 		webKeys:     webKeys,
@@ -107,7 +117,7 @@ func newTestStack(t *testing.T) *testStack {
 	capClient := authzv1connect.NewCapabilityServiceClient(h2cClient, coreSrv.URL, grpcOpts...)
 	ts.coreClient = orderClient
 
-	// Web BFF using ChainAdapters (Cookie + Header) and gRPC CapabilityService client.
+	// Web BFF using ChainAdapters (Cookie + Header), gRPC CapabilityService client, and StepObserver.
 	webExchanger := auth.NewLocalTokenExchanger("web-bff", auth.SurfaceWeb, "commerce-core", webKeys, 60*time.Second, webbff.ScopeCeiling())
 	webAdapter := auth.ChainAdapters([]auth.AuthAdapter{
 		auth.AuthAdapterFunc(func(_ context.Context, r *http.Request) (*auth.EdgeIdentity, error) {
@@ -149,17 +159,30 @@ func newTestStack(t *testing.T) *testStack {
 		ShippingService:   shippingClient,
 		CapabilityService: capClient,
 	}, webAdapter, webExchanger, &webcustom.Handlers{})
+	web.Observer = runtime.StepObserverFunc(func(_ context.Context, evt runtime.StepEvent) {
+		ts.stepMu.Lock()
+		ts.stepEvents = append(ts.stepEvents, evt)
+		ts.stepMu.Unlock()
+	})
 	webMux := http.NewServeMux()
 	web.RegisterHTTP(webMux)
 	webSrv := httptest.NewServer(webMux)
 	ts.webURL = webSrv.URL
 
-	// MCP Server with ML-DSA-65 PQC Token Exchange + RFC 9728 ChallengeError + SignedConfirmationTicket.
+	// MCP Server with ML-DSA-65 PQC Token Exchange + RFC 9728 ChallengeError + one-time SignedConfirmationTicket.
 	mcpExchanger := auth.NewLocalTokenExchanger("mcp-bff", auth.SurfaceMCP, "commerce-core", mcpKeys, 60*time.Second, mcpbff.ScopeCeiling())
 	mcpAdapter := auth.AuthAdapterFunc(func(_ context.Context, r *http.Request) (*auth.EdgeIdentity, error) {
 		hdr := r.Header.Get("Authorization")
 		if hdr == "" {
 			return nil, auth.NewMCPBearerChallenge("https://api.example.com/.well-known/oauth-protected-resource", "", "OAuth bearer token required")
+		}
+		if hdr == "Bearer mcp-readonly-token" {
+			return &auth.EdgeIdentity{
+				Subject:       "user:alice",
+				Actor:         &auth.Actor{ID: "agent:claude-ro", Kind: auth.ActorKindAIAgent},
+				TenantID:      "tenant_acme",
+				GrantedScopes: []string{"orders:read", "customers:read", "shipping:read"},
+			}, nil
 		}
 		if hdr != "Bearer mcp-alice-token" {
 			return nil, auth.NewMCPBearerChallenge("https://api.example.com/.well-known/oauth-protected-resource", "invalid_token", "invalid token")
@@ -177,7 +200,10 @@ func newTestStack(t *testing.T) *testStack {
 		ShippingService: shippingClient,
 	}, mcpAdapter, mcpExchanger)
 	mcpRuntime := runtime.NewMCPServer("commerce-mcp", "0.1.0", mcpAdapter, mcpExchanger)
-	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{KeyProvider: confirmKeys}
+	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{
+		KeyProvider: confirmKeys,
+		NonceStore:  auth.NewInMemoryNonceStore(),
+	}
 	mcp.RegisterMCP(mcpRuntime)
 	mcpSrv := httptest.NewServer(mcpRuntime)
 	ts.mcpURL = mcpSrv.URL
@@ -426,6 +452,60 @@ func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 	}
 }
 
+func TestWebBFF_ValidationCacheControlAndStepObserver(t *testing.T) {
+	st := newTestStack(t)
+	defer st.cleanup()
+
+	// 1. Declarative input validation rejects out-of-range limit and invalid status enum with HTTP 400 + fields.
+	reqBad, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?limit=999&status=BOGUS", nil)
+	reqBad.Header.Set("Cookie", "session=alice-session")
+	respBad, err := http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBad, _ := io.ReadAll(respBad.Body)
+	respBad.Body.Close()
+	if respBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid input, got %d: %s", respBad.StatusCode, string(rawBad))
+	}
+	if !strings.Contains(string(rawBad), `"limit"`) || !strings.Contains(string(rawBad), `"status"`) || !strings.Contains(string(rawBad), `"fields"`) {
+		t.Fatalf("expected per-field validation errors for limit and status, got: %s", string(rawBad))
+	}
+
+	// 2. Cache-Control header emitted for get_order_page, and StepObserver detects degraded optional shipping step on ord_3.
+	reqOrd3, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_3", nil)
+	reqOrd3.Header.Set("Cookie", "session=alice-session")
+	respOrd3, err := http.DefaultClient.Do(reqOrd3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawOrd3, _ := io.ReadAll(respOrd3.Body)
+	respOrd3.Body.Close()
+	if respOrd3.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for ord_3, got %d: %s", respOrd3.StatusCode, string(rawOrd3))
+	}
+	if cc := respOrd3.Header.Get("Cache-Control"); cc != "private, max-age=10" {
+		t.Fatalf("expected Cache-Control 'private, max-age=10', got %q", cc)
+	}
+	if !strings.Contains(string(rawOrd3), `"shipping_state":"UNKNOWN"`) {
+		t.Fatalf("expected optional shipping fallback UNKNOWN for ord_3, got: %s", string(rawOrd3))
+	}
+
+	st.stepMu.Lock()
+	events := append([]runtime.StepEvent(nil), st.stepEvents...)
+	st.stepMu.Unlock()
+	foundDegraded := false
+	for _, ev := range events {
+		if ev.StepID == "shipping" && ev.Optional && ev.Degraded && ev.Err != nil {
+			foundDegraded = true
+			break
+		}
+	}
+	if !foundDegraded {
+		t.Fatalf("expected StepObserver to record degraded optional shipping step, got: %+v", events)
+	}
+}
+
 func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	st := newTestStack(t)
 	defer st.cleanup()
@@ -437,6 +517,15 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	}
 	if wa := unauthResp.Header.Get("WWW-Authenticate"); !strings.Contains(wa, `resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"`) {
 		t.Fatalf("expected RFC 9728 WWW-Authenticate header, got %q", wa)
+	}
+
+	// 0b. Dynamic tools/list filtering: read-only MCP token sees read tools, never sees cancel_order!
+	_, roList := callMCPWithResp(t, st.mcpURL, "Bearer mcp-readonly-token", `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`)
+	if !strings.Contains(roList, `"list_orders"`) || !strings.Contains(roList, `"get_order_overview"`) {
+		t.Fatalf("expected read-only tools visible, got: %s", roList)
+	}
+	if strings.Contains(roList, `"cancel_order"`) {
+		t.Fatalf("expected cancel_order hidden from read-only token, got: %s", roList)
 	}
 
 	// 1. list_orders caps Alice's 3 orders to max_items=2 to protect LLM context window!
@@ -477,6 +566,12 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	_, res3 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
 	if strings.Contains(res3, `"isError":true`) || !strings.Contains(res3, "CANCELLED") {
 		t.Fatalf("expected confirmed cancel_order to succeed, got: %s", res3)
+	}
+
+	// 6. Replaying the exact same valid confirmation ticket a second time is rejected by NonceStore!
+	_, resReplay := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
+	if !strings.Contains(resReplay, `"isError":true`) || !strings.Contains(resReplay, "already used") {
+		t.Fatalf("expected NonceStore to reject replayed confirmation ticket, got: %s", resReplay)
 	}
 }
 

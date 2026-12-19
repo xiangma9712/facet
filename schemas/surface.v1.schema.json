@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xiangma9712/facet/schemas/surface.v1.schema.json",
+  "title": "Facet Surface Spec v1",
+  "description": "Declarative projection & composition specification for compiling a Buf/Protobuf Core into a Go BFF or MCP server.",
+  "type": "object",
+  "required": ["version", "surface", "transport", "operations"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "v1"
+    },
+    "surface": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Logical surface identifier (e.g. web, mobile, external, mcp)."
+    },
+    "package": {
+      "type": "string",
+      "description": "Go package name for generated code (defaults to <surface>bff)."
+    },
+    "transport": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["http", "mcp"]
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "type": "string"
+        },
+        "exchange": {
+          "type": "string",
+          "description": "Token exchange profile (e.g. local_es384, local_mldsa65)."
+        },
+        "scope_ceiling": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Maximum scopes this surface is allowed to mint or call."
+        }
+      }
+    },
+    "views": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ViewSpec"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/OperationSpec"
+      }
+    }
+  },
+  "$defs": {
+    "ViewSpec": {
+      "type": "object",
+      "required": ["source", "pick"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "Fully-qualified Core protobuf message name."
+        },
+        "pick": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string" },
+          "description": "Whitelist mapping of output field name to Core proto field path."
+        }
+      }
+    },
+    "InputFieldSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["string", "int64", "bool", "double", "string[]", "int64[]", "bool[]", "double[]"]
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["string", "int64", "bool", "double", "string[]", "int64[]", "bool[]", "double[]"]
+            },
+            "required": { "type": "boolean" },
+            "min": { "type": "number" },
+            "max": { "type": "number" },
+            "min_length": { "type": "integer", "minimum": 0 },
+            "max_length": { "type": "integer", "minimum": 0 },
+            "pattern": { "type": "string" },
+            "enum": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "OutputFieldSpec": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "expr": { "type": "string" },
+            "type": { "type": "string" },
+            "when": { "type": "string" },
+            "view": { "type": "string" },
+            "from": { "type": "string" },
+            "list": { "type": "boolean" },
+            "max_items": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "StepSpec": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "call": { "type": "string", "description": "Core RPC in pkg.Service/Method format." },
+        "with": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "capabilities": {
+          "type": "object",
+          "required": ["resource", "actions"],
+          "additionalProperties": false,
+          "properties": {
+            "resource": { "type": "string" },
+            "actions": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "timeout": { "type": "string" },
+        "on_error": {
+          "type": "string",
+          "enum": ["fail", "optional"]
+        }
+      }
+    },
+    "OperationSpec": {
+      "type": "object",
+      "required": ["name", "output"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "auth": {
+          "type": "string",
+          "enum": ["required", "optional", "public"]
+        },
+        "handler": {
+          "type": "string",
+          "enum": ["custom"]
+        },
+        "http": {
+          "type": "object",
+          "required": ["method", "path"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "type": "string" },
+            "path": { "type": "string" },
+            "query": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "status": { "type": "integer", "minimum": 200, "maximum": 599 },
+            "cache_control": { "type": "string" },
+            "deprecated": { "type": "boolean" },
+            "sunset": { "type": "string" }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read_only": { "type": "boolean" },
+            "destructive": { "type": "boolean" },
+            "idempotent": { "type": "boolean" },
+            "require_confirmation": { "type": "boolean" }
+          }
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/InputFieldSpec"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StepSpec" }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/OutputFieldSpec"
+          }
+        }
+      }
+    }
+  }
+}

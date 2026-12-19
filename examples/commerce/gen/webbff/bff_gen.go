@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect"
@@ -46,6 +48,7 @@ type BFF struct {
 	Clients   Clients
 	Adapter   auth.AuthAdapter
 	Exchanger auth.TokenExchanger
+	Observer  runtime.StepObserver
 	Custom    CustomHandlers
 }
 
@@ -94,6 +97,30 @@ type ListOrdersInput struct {
 	Status string `json:"status"`
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in ListOrdersInput) Validate() error {
+	var errs map[string]string
+	addErr := func(field, msg string) {
+		if errs == nil {
+			errs = make(map[string]string)
+		}
+		errs[field] = msg
+	}
+	if in.Limit != 0 && float64(in.Limit) < 1 {
+		addErr("limit", fmt.Sprintf("must be >= 1"))
+	}
+	if float64(in.Limit) > 100 {
+		addErr("limit", fmt.Sprintf("must be <= 100"))
+	}
+	if in.Status != "" && !slices.Contains([]string{"CONFIRMED", "SHIPPED", "CANCELLED"}, in.Status) {
+		addErr("status", "must be one of: CONFIRMED, SHIPPED, CANCELLED")
+	}
+	if len(errs) > 0 {
+		return &runtime.ValidationError{Fields: errs}
+	}
+	return nil
+}
+
 type ListOrdersOutput struct {
 	NextCursor string         `json:"next_cursor"`
 	Orders     []OrderSummary `json:"orders"`
@@ -104,12 +131,19 @@ func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOut
 	var stepList *commercev1.ListOrdersResponse
 
 	// Wave 0
+	stepStart := time.Now()
 	req := &commercev1.ListOrdersRequest{
 		Cursor: in.Cursor,
 		Limit:  int32(in.Limit),
 		Status: in.Status,
 	}
 	resp, err := b.Clients.OrderService.ListOrders(ctx, connect.NewRequest(req))
+	if b.Observer != nil {
+		b.Observer.ObserveStep(ctx, runtime.StepEvent{
+			Surface: "web", Operation: "list_orders", StepID: "list", Kind: "rpc", Target: "examples.commerce.v1.OrderService/ListOrders",
+			Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+		})
+	}
 	if err != nil {
 		return ListOrdersOutput{}, err
 	}
@@ -123,6 +157,11 @@ func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOut
 
 type GetOrderPageInput struct {
 	OrderId string `json:"order_id"`
+}
+
+// Validate checks declarative input constraints from the Surface Spec.
+func (in GetOrderPageInput) Validate() error {
+	return nil
 }
 
 type GetOrderPageOutput struct {
@@ -146,10 +185,17 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 	{
 		g, waveCtx := errgroup.WithContext(ctx)
 		g.Go(func() error {
+			stepStart := time.Now()
 			req := &commercev1.GetOrderRequest{
 				Id: in.OrderId,
 			}
 			resp, err := b.Clients.OrderService.GetOrder(waveCtx, connect.NewRequest(req))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(waveCtx, runtime.StepEvent{
+					Surface: "web", Operation: "get_order_page", StepID: "order", Kind: "rpc", Target: "examples.commerce.v1.OrderService/GetOrder",
+					Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -159,10 +205,17 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 		g.Go(func() error {
 			stepCtx, cancel := context.WithTimeout(waveCtx, 800*time.Millisecond)
 			defer cancel()
+			stepStart := time.Now()
 			req := &commercev1.GetShippingStatusRequest{
 				OrderId: in.OrderId,
 			}
 			resp, err := b.Clients.ShippingService.GetShippingStatus(stepCtx, connect.NewRequest(req))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(stepCtx, runtime.StepEvent{
+					Surface: "web", Operation: "get_order_page", StepID: "shipping", Kind: "rpc", Target: "examples.commerce.v1.ShippingService/GetShippingStatus",
+					Optional: true, Degraded: true && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err == nil && resp != nil {
 				stepShipping = resp.Msg
 			}
@@ -177,10 +230,17 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 	{
 		g, waveCtx := errgroup.WithContext(ctx)
 		g.Go(func() error {
+			stepStart := time.Now()
 			req := &commercev1.GetCustomerRequest{
 				Id: stepOrder.GetOrder().GetCustomerId(),
 			}
 			resp, err := b.Clients.CustomerService.GetCustomer(waveCtx, connect.NewRequest(req))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(waveCtx, runtime.StepEvent{
+					Surface: "web", Operation: "get_order_page", StepID: "customer", Kind: "rpc", Target: "examples.commerce.v1.CustomerService/GetCustomer",
+					Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -188,10 +248,17 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 			return nil
 		})
 		g.Go(func() error {
+			stepStart := time.Now()
 			capResp, err := b.Clients.CapabilityService.EvaluateCapabilities(waveCtx, connect.NewRequest(&authzv1.EvaluateCapabilitiesRequest{
 				Resource: ("order:" + stepOrder.GetOrder().GetId()),
 				Actions:  []string{"orders:cancel", "orders:admin_delete"},
 			}))
+			if b.Observer != nil {
+				b.Observer.ObserveStep(waveCtx, runtime.StepEvent{
+					Surface: "web", Operation: "get_order_page", StepID: "caps", Kind: "capabilities", Target: "facet.authz.v1.CapabilityService/EvaluateCapabilities",
+					Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -226,6 +293,11 @@ type CancelOrderInput struct {
 	Reason  string `json:"reason"`
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in CancelOrderInput) Validate() error {
+	return nil
+}
+
 type CancelOrderOutput struct {
 	Order OrderSummary `json:"order"`
 }
@@ -235,11 +307,18 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 	var stepRes *commercev1.CancelOrderResponse
 
 	// Wave 0
+	stepStart := time.Now()
 	req := &commercev1.CancelOrderRequest{
 		Id:     in.OrderId,
 		Reason: in.Reason,
 	}
 	resp, err := b.Clients.OrderService.CancelOrder(ctx, connect.NewRequest(req))
+	if b.Observer != nil {
+		b.Observer.ObserveStep(ctx, runtime.StepEvent{
+			Surface: "web", Operation: "cancel_order", StepID: "res", Kind: "rpc", Target: "examples.commerce.v1.OrderService/CancelOrder",
+			Optional: false, Degraded: false && err != nil, Duration: time.Since(stepStart), Err: err,
+		})
+	}
 	if err != nil {
 		return CancelOrderOutput{}, err
 	}
@@ -253,6 +332,11 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 type BulkCancelOrdersInput struct {
 	OrderIds []string `json:"order_ids"`
 	Reason   string   `json:"reason"`
+}
+
+// Validate checks declarative input constraints from the Surface Spec.
+func (in BulkCancelOrdersInput) Validate() error {
+	return nil
 }
 
 type BulkCancelOrdersOutput struct {
@@ -271,6 +355,11 @@ func (b *BFF) BulkCancelOrders(ctx context.Context, in BulkCancelOrdersInput) (B
 type GetStatusInput struct {
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in GetStatusInput) Validate() error {
+	return nil
+}
+
 type GetStatusOutput struct {
 	Status string `json:"status"`
 }
@@ -286,6 +375,11 @@ func (b *BFF) GetStatus(ctx context.Context, in GetStatusInput) (GetStatusOutput
 type GetMeInput struct {
 }
 
+// Validate checks declarative input constraints from the Surface Spec.
+func (in GetMeInput) Validate() error {
+	return nil
+}
+
 type GetMeOutput struct {
 	Authenticated bool   `json:"authenticated"`
 	Subject       string `json:"subject"`
@@ -299,7 +393,7 @@ func (b *BFF) GetMe(ctx context.Context, in GetMeInput) (GetMeOutput, error) {
 	return b.Custom.GetMe(ctx, b.Clients, in)
 }
 
-// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, and sanitized errors.
+// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, validation, and sanitized errors.
 func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orders", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
@@ -319,12 +413,16 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		if v := r.URL.Query().Get("status"); v != "" {
 			in.Status = v
 		}
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.ListOrders(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		runtime.WriteJSON(w, 200, out)
 	})
 	mux.HandleFunc("GET /api/orders/{order_id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
@@ -338,12 +436,17 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		if v := r.PathValue("order_id"); v != "" {
 			in.OrderId = v
 		}
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.GetOrderPage(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		w.Header().Set("Cache-Control", "private, max-age=10")
+		runtime.WriteJSON(w, 200, out)
 	})
 	mux.HandleFunc("POST /api/orders/{order_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
@@ -360,12 +463,16 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		if v := r.PathValue("order_id"); v != "" {
 			in.OrderId = v
 		}
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.CancelOrder(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		runtime.WriteJSON(w, 200, out)
 	})
 	mux.HandleFunc("POST /api/orders/bulk-cancel", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
@@ -379,22 +486,30 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&in)
 		}
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.BulkCancelOrders(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		runtime.WriteJSON(w, 200, out)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var in GetStatusInput
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.GetStatus(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		runtime.WriteJSON(w, 200, out)
 	})
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
@@ -405,11 +520,15 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 			return
 		}
 		var in GetMeInput
+		if err := in.Validate(); err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
 		out, err := b.GetMe(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, ctx, err)
 			return
 		}
-		runtime.WriteJSON(w, http.StatusOK, out)
+		runtime.WriteJSON(w, 200, out)
 	})
 }
