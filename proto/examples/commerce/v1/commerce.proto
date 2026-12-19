@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package examples.commerce.v1;
+
+option go_package = "github.com/xiangma9712/facet/gen/proto/examples/commerce/v1;commercev1";
+
+import "facet/authz/v1/options.proto";
+
+message Money {
+  int64 cents = 1;
+  string currency = 2;
+}
+
+message Order {
+  string id = 1;
+  string tenant_id = 2;
+  string customer_id = 3;
+  string status = 4;
+  Money total_amount = 5;
+  // Internal-only margin in basis points; must never leak to external/MCP surfaces.
+  int32 internal_margin_bps = 6;
+  string created_at = 7;
+}
+
+message Customer {
+  string id = 1;
+  string tenant_id = 2;
+  string display_name = 3;
+  string email = 4;
+  // Internal risk score and sensitive identifiers.
+  int32 internal_risk_score = 5;
+  string ssn_last4 = 6;
+}
+
+message ShippingStatus {
+  string order_id = 1;
+  string state = 2;
+  string carrier = 3;
+  string eta = 4;
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message GetOrderResponse {
+  Order order = 1;
+}
+
+message CancelOrderRequest {
+  string id = 1;
+  string reason = 2;
+}
+
+message CancelOrderResponse {
+  Order order = 1;
+}
+
+message DeleteOrderPermanentlyRequest {
+  string id = 1;
+}
+
+message DeleteOrderPermanentlyResponse {
+  bool deleted = 1;
+}
+
+message GetCustomerRequest {
+  string id = 1;
+}
+
+message GetCustomerResponse {
+  Customer customer = 1;
+}
+
+message GetShippingStatusRequest {
+  string order_id = 1;
+}
+
+message GetShippingStatusResponse {
+  ShippingStatus shipping = 1;
+}
+
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "orders:read"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_ALLOW
+    };
+  }
+
+  rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "orders:cancel"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_REQUIRE_CONFIRMATION
+    };
+  }
+
+  rpc DeleteOrderPermanently(DeleteOrderPermanentlyRequest) returns (DeleteOrderPermanentlyResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "orders:admin_delete"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_DENY
+    };
+  }
+}
+
+service CustomerService {
+  rpc GetCustomer(GetCustomerRequest) returns (GetCustomerResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "customers:read"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_ALLOW
+    };
+  }
+}
+
+service ShippingService {
+  rpc GetShippingStatus(GetShippingStatusRequest) returns (GetShippingStatusResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "shipping:read"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_ALLOW
+    };
+  }
+}

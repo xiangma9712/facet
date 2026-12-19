@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package facet.authz.v1;
+
+option go_package = "github.com/xiangma9712/facet/gen/proto/facet/authz/v1;authzv1";
+
+import "google/protobuf/descriptor.proto";
+import "facet/authz/v1/principal.proto";
+
+// ResourceCheck controls whether the Core Context Witness guard requires
+// an explicit resource-level authz check inside the RPC handler.
+enum ResourceCheck {
+  RESOURCE_CHECK_UNSPECIFIED = 0;
+  RESOURCE_CHECK_REQUIRED = 1;
+  RESOURCE_CHECK_EXEMPT = 2;
+}
+
+// AIAgentPolicy defines how Core handles delegated AI agent requests (e.g. via MCP).
+enum AIAgentPolicy {
+  AI_AGENT_POLICY_UNSPECIFIED = 0;
+  AI_AGENT_POLICY_ALLOW = 1;
+  AI_AGENT_POLICY_REQUIRE_CONFIRMATION = 2;
+  AI_AGENT_POLICY_DENY = 3;
+}
+
+// AuthzRule declares the Core-side authorization contract for an RPC method.
+// Surface-specific concerns (HTTP routes, MCP prompts, UI shaping) do NOT belong here.
+message AuthzRule {
+  // Required scope that must be present in the exchanged internal token.
+  string scope = 1;
+  // Whether Core handlers must explicitly invoke resource-level authorization.
+  ResourceCheck resource_check = 2;
+  // Policy enforced when the request is executed by a delegated AI agent.
+  AIAgentPolicy ai_agent_policy = 3;
+  // Explicitly marks an RPC as unauthenticated (default is deny-by-default).
+  bool public = 4;
+  // Optional allow-list restricting which surfaces may invoke this RPC.
+  repeated Surface allowed_surfaces = 5;
+}
+
+extend google.protobuf.MethodOptions {
+  AuthzRule rule = 50001;
+}

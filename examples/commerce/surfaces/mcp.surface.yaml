@@ -1,0 +1,72 @@
+version: v1
+surface: mcp
+package: mcpbff
+
+transport:
+  type: mcp
+
+auth:
+  adapter: mcp_oauth2
+  exchange: local_ed25519
+  scope_ceiling:
+    - "orders:read"
+    - "orders:cancel"
+    - "customers:read"
+    - "shipping:read"
+
+views:
+  OrderBrief:
+    source: examples.commerce.v1.Order
+    pick:
+      id: id
+      status: status
+      total_cents: total_amount.cents
+      currency: total_amount.currency
+
+operations:
+  - name: get_order_overview
+    description: "Get a concise summary of an order including customer display name and shipping status."
+    mcp:
+      read_only: true
+    input:
+      order_id: string
+    steps:
+      - id: order
+        call: examples.commerce.v1.OrderService/GetOrder
+        with:
+          id: "input.order_id"
+      - id: customer
+        call: examples.commerce.v1.CustomerService/GetCustomer
+        with:
+          id: "steps.order.order.customer_id"
+      - id: shipping
+        call: examples.commerce.v1.ShippingService/GetShippingStatus
+        with:
+          order_id: "input.order_id"
+        timeout: 800ms
+        on_error: optional
+    output:
+      order:
+        view: OrderBrief
+        from: "steps.order.order"
+      customer_name: "steps.customer.customer.display_name"
+      shipping_state: "has(steps.shipping.shipping) ? steps.shipping.shipping.state : 'UNKNOWN'"
+
+  - name: cancel_order
+    description: "Cancel an existing order. Requires explicit user confirmation before execution."
+    mcp:
+      destructive: true
+      require_confirmation: true
+    input:
+      order_id: string
+      reason: string
+    steps:
+      - id: res
+        call: examples.commerce.v1.OrderService/CancelOrder
+        with:
+          id: "input.order_id"
+          reason: "input.reason"
+    output:
+      order:
+        view: OrderBrief
+        from: "steps.res.order"

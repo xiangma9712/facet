@@ -1,0 +1,86 @@
+version: v1
+surface: web
+package: webbff
+
+transport:
+  type: http
+
+auth:
+  adapter: web_session
+  exchange: local_ed25519
+  scope_ceiling:
+    - "orders:read"
+    - "orders:cancel"
+    - "customers:read"
+    - "shipping:read"
+    - "pii:read"
+
+views:
+  OrderSummary:
+    source: examples.commerce.v1.Order
+    pick:
+      id: id
+      status: status
+      total_cents: total_amount.cents
+      currency: total_amount.currency
+      created_at: created_at
+
+operations:
+  - name: get_order_page
+    description: "Fetch order, customer, shipping status, and UI action capabilities in a single round-trip"
+    http:
+      method: GET
+      path: /api/orders/{order_id}
+    input:
+      order_id: string
+    steps:
+      - id: order
+        call: examples.commerce.v1.OrderService/GetOrder
+        with:
+          id: "input.order_id"
+      - id: customer
+        call: examples.commerce.v1.CustomerService/GetCustomer
+        with:
+          id: "steps.order.order.customer_id"
+      - id: shipping
+        call: examples.commerce.v1.ShippingService/GetShippingStatus
+        with:
+          order_id: "input.order_id"
+        timeout: 800ms
+        on_error: optional
+      - id: caps
+        capabilities:
+          resource: "'order:' + steps.order.order.id"
+          actions:
+            - "orders:cancel"
+            - "orders:admin_delete"
+    output:
+      order:
+        view: OrderSummary
+        from: "steps.order.order"
+      customer_name: "steps.customer.customer.display_name"
+      customer_email:
+        expr: "steps.customer.customer.email"
+        when: "auth.has_scope('pii:read')"
+      shipping_state: "has(steps.shipping.shipping) ? steps.shipping.shipping.state : 'UNKNOWN'"
+      can_cancel: "steps.caps['orders:cancel']"
+      can_delete: "steps.caps['orders:admin_delete']"
+
+  - name: cancel_order
+    description: "Cancel an order from the web UI"
+    http:
+      method: POST
+      path: /api/orders/{order_id}/cancel
+    input:
+      order_id: string
+      reason: string
+    steps:
+      - id: res
+        call: examples.commerce.v1.OrderService/CancelOrder
+        with:
+          id: "input.order_id"
+          reason: "input.reason"
+    output:
+      order:
+        view: OrderSummary
+        from: "steps.res.order"

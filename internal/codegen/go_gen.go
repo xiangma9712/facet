@@ -1,0 +1,608 @@
+package codegen
+
+import (
+	"bytes"
+	"fmt"
+	"go/format"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+
+	celast "cel.dev/cel-go/common/ast"
+	"github.com/xiangma9712/facet/internal/compiler"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// GenerateGo renders a reflection-free, idiomatic Go BFF package from a CompiledSurface IR.
+func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
+	var body bytes.Buffer
+	usesTime := false
+	usesErrgroup := false
+	usesAuthz := false
+	usesAuth := false
+	usesJSON := false
+	usesHTTP := false
+	usesConnect := false
+	usesRuntime := false
+
+	for _, op := range cs.Operations {
+		for _, w := range op.Waves {
+			if len(w) > 1 {
+				usesErrgroup = true
+			}
+			for _, st := range w {
+				if st.Timeout > 0 {
+					usesTime = true
+				}
+				if st.Kind == compiler.StepKindRPC {
+					usesConnect = true
+				}
+				if st.Kind == compiler.StepKindCapabilities {
+					usesAuthz = true
+				}
+			}
+		}
+		for _, out := range op.Output {
+			if out.WhenExpr != nil {
+				usesAuth = true
+			}
+		}
+	}
+
+	if cs.Spec.Transport.Type == "http" {
+		usesHTTP = true
+		usesJSON = true
+		usesRuntime = true
+		usesAuth = true
+	} else if cs.Spec.Transport.Type == "mcp" {
+		usesJSON = true
+		usesRuntime = true
+		usesAuth = true
+	}
+
+	// Collect proto & connect imports.
+	protoImports := map[string]string{}   // alias -> importPath
+	connectImports := map[string]string{} // alias -> importPath
+	for _, svc := range cs.Services {
+		protoImports[svc.GoPackageAlias] = svc.GoImportPath
+		connectImports[svc.ConnectAlias] = svc.ConnectPkgPath
+	}
+	for _, v := range cs.Views {
+		protoImports[v.GoPkgAlias] = v.GoImportPath
+	}
+
+	// ScopeCeiling function (single source of truth for Token Exchange wiring).
+	fmt.Fprintf(&body, "// ScopeCeiling returns the compile-time enforced maximum scopes for the %q surface.\n", cs.Spec.Surface)
+	fmt.Fprintf(&body, "func ScopeCeiling() []string {\n\treturn []string{")
+	for i, s := range cs.Spec.Auth.ScopeCeiling {
+		if i > 0 {
+			body.WriteString(", ")
+		}
+		body.WriteString(strconv.Quote(s))
+	}
+	body.WriteString("}\n}\n\n")
+
+	// Clients & BFF struct.
+	body.WriteString("// Clients holds typed Connect clients for the Core services invoked by this surface.\n")
+	body.WriteString("type Clients struct {\n")
+	for _, svc := range cs.Services {
+		fmt.Fprintf(&body, "\t%s %s.%sClient\n", svc.ServiceName, svc.ConnectAlias, svc.ServiceName)
+	}
+	if usesAuthz {
+		body.WriteString("\tAuthorizer authz.Authorizer\n")
+	}
+	body.WriteString("}\n\n")
+
+	fmt.Fprintf(&body, "// BFF is the generated %q surface server.\n", cs.Spec.Surface)
+	body.WriteString("type BFF struct {\n")
+	body.WriteString("\tClients   Clients\n")
+	body.WriteString("\tAdapter   auth.AuthAdapter\n")
+	body.WriteString("\tExchanger auth.TokenExchanger\n")
+	body.WriteString("}\n\n")
+
+	body.WriteString("func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {\n")
+	body.WriteString("\treturn &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger}\n")
+	body.WriteString("}\n\n")
+
+	// Emit Named Views + projection helpers.
+	viewNames := make([]string, 0, len(cs.Views))
+	for name := range cs.Views {
+		viewNames = append(viewNames, name)
+	}
+	sort.Strings(viewNames)
+	for _, vname := range viewNames {
+		v := cs.Views[vname]
+		fmt.Fprintf(&body, "type %s struct {\n", v.Name)
+		for _, f := range v.Fields {
+			fmt.Fprintf(&body, "\t%s %s `json:%q`\n", goExported(f.OutputName), f.GoType, f.OutputName)
+		}
+		body.WriteString("}\n\n")
+
+		fmt.Fprintf(&body, "func project%s(src *%s.%s) %s {\n", v.Name, v.GoPkgAlias, v.SourceMessage.Name(), v.Name)
+		fmt.Fprintf(&body, "\tif src == nil {\n\t\treturn %s{}\n\t}\n", v.Name)
+		fmt.Fprintf(&body, "\treturn %s{\n", v.Name)
+		for _, f := range v.Fields {
+			fmt.Fprintf(&body, "\t\t%s: src%s,\n", goExported(f.OutputName), getterChain(f.Path))
+		}
+		body.WriteString("\t}\n}\n\n")
+	}
+
+	// Emit Operations.
+	for _, op := range cs.Operations {
+		opPascal := goExported(op.Spec.Name)
+
+		// Input struct
+		fmt.Fprintf(&body, "type %sInput struct {\n", opPascal)
+		for _, in := range op.Inputs {
+			fmt.Fprintf(&body, "\t%s %s `json:%q`\n", goExported(in.Name), in.GoType, in.Name)
+		}
+		body.WriteString("}\n\n")
+
+		// Output struct
+		fmt.Fprintf(&body, "type %sOutput struct {\n", opPascal)
+		for _, out := range op.Output {
+			fieldType := out.GoType
+			jsonTag := out.Name
+			if out.IsNullable {
+				fieldType = "*" + fieldType
+				jsonTag += ",omitempty"
+			}
+			fmt.Fprintf(&body, "\t%s %s `json:%q`\n", goExported(out.Name), fieldType, jsonTag)
+		}
+		body.WriteString("}\n\n")
+
+		// Operation execution method
+		fmt.Fprintf(&body, "// %s executes the compiled DAG for operation %q.\n", opPascal, op.Spec.Name)
+		fmt.Fprintf(&body, "func (b *BFF) %s(ctx context.Context, in %sInput) (%sOutput, error) {\n", opPascal, opPascal, opPascal)
+		needsPrincipal := false
+		for _, out := range op.Output {
+			if out.WhenExpr != nil {
+				needsPrincipal = true
+			}
+		}
+		if needsPrincipal {
+			body.WriteString("\tprincipal, _ := auth.PrincipalFromContext(ctx)\n")
+		}
+
+		// Declare step result variables.
+		for _, stSpec := range op.Spec.Steps {
+			st := op.Steps[stSpec.ID]
+			if st.Kind == compiler.StepKindRPC {
+				fmt.Fprintf(&body, "\tvar step%s *%s.%s\n", goExported(st.ID), st.ServiceRef.GoPackageAlias, st.Method.Output().Name())
+			} else {
+				fmt.Fprintf(&body, "\tvar step%s map[string]bool\n", goExported(st.ID))
+			}
+		}
+
+		// Emit execution waves (topologically ordered, parallel within each wave).
+		for wi, wave := range op.Waves {
+			fmt.Fprintf(&body, "\n\t// Wave %d\n", wi)
+			if len(wave) == 1 {
+				if err := emitStepCall(&body, wave[0], opPascal, "\t", false); err != nil {
+					return nil, err
+				}
+			} else {
+				fmt.Fprintf(&body, "\t{\n\t\tg, waveCtx := errgroup.WithContext(ctx)\n")
+				for _, st := range wave {
+					fmt.Fprintf(&body, "\t\tg.Go(func() error {\n")
+					if err := emitStepCall(&body, st, opPascal, "\t\t\t", true); err != nil {
+						return nil, err
+					}
+					body.WriteString("\t\t\treturn nil\n\t\t})\n")
+				}
+				fmt.Fprintf(&body, "\t\tif err := g.Wait(); err != nil {\n\t\t\treturn %sOutput{}, err\n\t\t}\n\t}\n", opPascal)
+			}
+		}
+
+		// Assemble Output.
+		fmt.Fprintf(&body, "\n\tvar out %sOutput\n", opPascal)
+		for _, out := range op.Output {
+			var rhs string
+			var err error
+			if out.IsView {
+				fromGo, err := celToGo(out.FromExpr.AST.NativeRep().Expr(), "")
+				if err != nil {
+					return nil, fmt.Errorf("op %q output %q from: %w", op.Spec.Name, out.Name, err)
+				}
+				rhs = fmt.Sprintf("project%s(%s)", out.ViewName, fromGo)
+			} else {
+				rhs, err = celToGo(out.ValueExpr.AST.NativeRep().Expr(), out.GoType)
+				if err != nil {
+					return nil, fmt.Errorf("op %q output %q: %w", op.Spec.Name, out.Name, err)
+				}
+			}
+
+			if out.WhenExpr != nil {
+				condGo, err := celToGo(out.WhenExpr.AST.NativeRep().Expr(), "bool")
+				if err != nil {
+					return nil, fmt.Errorf("op %q output %q when: %w", op.Spec.Name, out.Name, err)
+				}
+				fmt.Fprintf(&body, "\tif %s {\n\t\tv := %s\n\t\tout.%s = &v\n\t}\n", condGo, rhs, goExported(out.Name))
+			} else {
+				fmt.Fprintf(&body, "\tout.%s = %s\n", goExported(out.Name), rhs)
+			}
+		}
+
+		body.WriteString("\treturn out, nil\n}\n\n")
+	}
+
+	// Emit Transport Registration.
+	if cs.Spec.Transport.Type == "http" {
+		emitHTTPRegistration(&body, cs)
+	} else if cs.Spec.Transport.Type == "mcp" {
+		emitMCPRegistration(&body, cs)
+	}
+
+	// Assemble final file with header + imports.
+	var file bytes.Buffer
+	file.WriteString("// Code generated by facet. DO NOT EDIT.\n\n")
+	fmt.Fprintf(&file, "package %s\n\n", cs.Spec.Package)
+	file.WriteString("import (\n")
+	file.WriteString("\t\"context\"\n")
+	if usesJSON {
+		file.WriteString("\t\"encoding/json\"\n")
+	}
+	if usesHTTP {
+		file.WriteString("\t\"net/http\"\n")
+	}
+	if usesTime {
+		file.WriteString("\t\"time\"\n")
+	}
+	file.WriteString("\n")
+	if usesConnect {
+		file.WriteString("\t\"connectrpc.com/connect\"\n")
+	}
+	if usesErrgroup {
+		file.WriteString("\t\"golang.org/x/sync/errgroup\"\n")
+	}
+	if usesAuth {
+		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/auth\"\n")
+	}
+	if usesAuthz {
+		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/authz\"\n")
+	}
+	if usesRuntime {
+		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/runtime\"\n")
+	}
+	for _, alias := range sortedMapKeys(protoImports) {
+		fmt.Fprintf(&file, "\t%s %q\n", alias, protoImports[alias])
+	}
+	for _, alias := range sortedMapKeys(connectImports) {
+		fmt.Fprintf(&file, "\t%s %q\n", alias, connectImports[alias])
+	}
+	file.WriteString(")\n\n")
+	file.Write(body.Bytes())
+
+	formatted, err := format.Source(file.Bytes())
+	if err != nil {
+		return file.Bytes(), fmt.Errorf("gofmt generated code: %w\n--- raw ---\n%s", err, file.String())
+	}
+	return formatted, nil
+}
+
+func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string, indent string, inErrgroup bool) error {
+	ctxVar := "ctx"
+	if inErrgroup {
+		ctxVar = "waveCtx"
+	}
+	if st.Timeout > 0 {
+		fmt.Fprintf(buf, "%sstepCtx, cancel := context.WithTimeout(%s, %d*time.Millisecond)\n", indent, ctxVar, st.Timeout.Milliseconds())
+		fmt.Fprintf(buf, "%sdefer cancel()\n", indent)
+		ctxVar = "stepCtx"
+	}
+
+	stepVar := "step" + goExported(st.ID)
+
+	if st.Kind == compiler.StepKindCapabilities {
+		resGo, err := celToGo(st.CapResource.AST.NativeRep().Expr(), "string")
+		if err != nil {
+			return err
+		}
+		actionsLit := make([]string, len(st.CapActions))
+		for i, a := range st.CapActions {
+			actionsLit[i] = strconv.Quote(a)
+		}
+		fmt.Fprintf(buf, "%scaps, err := authz.EvaluateCapabilities(%s, b.Clients.Authorizer, %s, []string{%s})\n",
+			indent, ctxVar, resGo, strings.Join(actionsLit, ", "))
+		if st.Optional {
+			fmt.Fprintf(buf, "%sif err == nil {\n%s\t%s = caps\n%s}\n", indent, indent, stepVar, indent)
+		} else {
+			if inErrgroup {
+				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn err\n%s}\n%s%s = caps\n", indent, indent, indent, indent, stepVar)
+			} else {
+				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn %sOutput{}, err\n%s}\n%s%s = caps\n", indent, indent, opPascal, indent, indent, stepVar)
+			}
+		}
+		return nil
+	}
+
+	// RPC Step
+	reqType := fmt.Sprintf("%s.%s", st.ServiceRef.GoPackageAlias, st.Method.Input().Name())
+	fmt.Fprintf(buf, "%sreq := &%s{\n", indent, reqType)
+	for _, fieldName := range sortedMapKeys(st.With) {
+		ce := st.With[fieldName]
+		exprGo, err := celToGo(ce.AST.NativeRep().Expr(), "")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(buf, "%s\t%s: %s,\n", indent, protoCamel(fieldName), exprGo)
+	}
+	fmt.Fprintf(buf, "%s}\n", indent)
+	fmt.Fprintf(buf, "%sresp, err := b.Clients.%s.%s(%s, connect.NewRequest(req))\n",
+		indent, st.ServiceRef.ServiceName, st.Method.Name(), ctxVar)
+
+	if st.Optional {
+		fmt.Fprintf(buf, "%sif err == nil && resp != nil {\n%s\t%s = resp.Msg\n%s}\n", indent, indent, stepVar, indent)
+	} else {
+		if inErrgroup {
+			fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn err\n%s}\n%s%s = resp.Msg\n", indent, indent, indent, indent, stepVar)
+		} else {
+			fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn %sOutput{}, err\n%s}\n%s%s = resp.Msg\n",
+				indent, indent, opPascal, indent, indent, stepVar)
+		}
+	}
+	return nil
+}
+
+func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
+	// Fix placeholder in non-errgroup returns first (actually let's handle cleanly by returning zero struct).
+	// Note: handled cleanly below via post-check.
+	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange.\n")
+	buf.WriteString("func (b *BFF) RegisterHTTP(mux *http.ServeMux) {\n")
+	for _, op := range cs.Operations {
+		opPascal := goExported(op.Spec.Name)
+		pattern := fmt.Sprintf("%s %s", strings.ToUpper(op.Spec.HTTP.Method), op.Spec.HTTP.Path)
+		pathParams := extractPathParams(op.Spec.HTTP.Path)
+
+		fmt.Fprintf(buf, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", pattern)
+		fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
+		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteJSON(w, http.StatusUnauthorized, map[string]string{\"error\": err.Error()})\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(buf, "\t\tvar in %sInput\n", opPascal)
+		if strings.ToUpper(op.Spec.HTTP.Method) != httpMethodGet {
+			fmt.Fprintf(buf, "\t\tif r.Body != nil {\n\t\t\t_ = json.NewDecoder(r.Body).Decode(&in)\n\t\t}\n")
+		}
+		for _, in := range op.Inputs {
+			if slices.Contains(pathParams, in.Name) && in.GoType == "string" {
+				fmt.Fprintf(buf, "\t\tif v := r.PathValue(%q); v != \"\" {\n\t\t\tin.%s = v\n\t\t}\n", in.Name, goExported(in.Name))
+			}
+		}
+		fmt.Fprintf(buf, "\t\tout, err := b.%s(ctx, in)\n", opPascal)
+		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteError(w, err)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(buf, "\t\truntime.WriteJSON(w, http.StatusOK, out)\n")
+		fmt.Fprintf(buf, "\t})\n")
+	}
+	buf.WriteString("}\n\n")
+}
+
+const httpMethodGet = "GET"
+
+func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
+	buf.WriteString("// RegisterMCP registers all compiled operations as strongly-typed MCP tools.\n")
+	buf.WriteString("func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {\n")
+	for _, op := range cs.Operations {
+		opPascal := goExported(op.Spec.Name)
+		var readOnly, destructive, idempotent, reqConfirm bool
+		if op.Spec.MCP != nil {
+			readOnly = op.Spec.MCP.ReadOnly
+			destructive = op.Spec.MCP.Destructive
+			idempotent = op.Spec.MCP.Idempotent
+			reqConfirm = op.Spec.MCP.RequireConfirmation
+		}
+
+		fmt.Fprintf(buf, "\tsrv.RegisterTool(runtime.MCPTool{\n")
+		fmt.Fprintf(buf, "\t\tName:        %q,\n", op.Spec.Name)
+		fmt.Fprintf(buf, "\t\tDescription: %q,\n", op.Spec.Description)
+		fmt.Fprintf(buf, "\t\tAnnotations: runtime.MCPToolAnnotations{\n")
+		fmt.Fprintf(buf, "\t\t\tReadOnlyHint:    %v,\n", readOnly)
+		fmt.Fprintf(buf, "\t\t\tDestructiveHint: %v,\n", destructive)
+		fmt.Fprintf(buf, "\t\t\tIdempotentHint:  %v,\n", idempotent)
+		fmt.Fprintf(buf, "\t\t},\n")
+		fmt.Fprintf(buf, "\t\tRequireConfirmation: %v,\n", reqConfirm)
+		fmt.Fprintf(buf, "\t\tInputSchema: map[string]any{\n")
+		fmt.Fprintf(buf, "\t\t\t\"type\": \"object\",\n")
+		fmt.Fprintf(buf, "\t\t\t\"properties\": map[string]any{\n")
+		reqFields := make([]string, 0, len(op.Inputs))
+		for _, in := range op.Inputs {
+			fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": %q},\n", in.Name, in.JSONType)
+			reqFields = append(reqFields, strconv.Quote(in.Name))
+		}
+		fmt.Fprintf(buf, "\t\t\t},\n")
+		fmt.Fprintf(buf, "\t\t\t\"required\": []string{%s},\n", strings.Join(reqFields, ", "))
+		fmt.Fprintf(buf, "\t\t},\n")
+		fmt.Fprintf(buf, "\t\tHandler: func(ctx context.Context, rawArgs json.RawMessage) (any, error) {\n")
+		fmt.Fprintf(buf, "\t\t\tvar in %sInput\n", opPascal)
+		fmt.Fprintf(buf, "\t\t\tif len(rawArgs) > 0 {\n\t\t\t\tif err := json.Unmarshal(rawArgs, &in); err != nil {\n\t\t\t\t\treturn nil, err\n\t\t\t\t}\n\t\t\t}\n")
+		fmt.Fprintf(buf, "\t\t\treturn b.%s(ctx, in)\n", opPascal)
+		fmt.Fprintf(buf, "\t\t},\n")
+		fmt.Fprintf(buf, "\t})\n")
+	}
+	buf.WriteString("}\n\n")
+}
+
+// celToGo compiles a statically type-checked CEL AST into pure, zero-reflection Go code.
+func celToGo(e celast.Expr, expectedGoType string) (string, error) {
+	switch e.Kind() {
+	case celast.LiteralKind:
+		v := e.AsLiteral().Value()
+		switch lit := v.(type) {
+		case string:
+			return strconv.Quote(lit), nil
+		case int64:
+			return strconv.FormatInt(lit, 10), nil
+		case uint64:
+			return strconv.FormatUint(lit, 10), nil
+		case bool:
+			return strconv.FormatBool(lit), nil
+		case float64:
+			return strconv.FormatFloat(lit, 'g', -1, 64), nil
+		default:
+			return "", fmt.Errorf("unsupported literal type %T", v)
+		}
+
+	case celast.IdentKind:
+		return e.AsIdent(), nil
+
+	case celast.SelectKind:
+		sel := e.AsSelect()
+		if sel.IsTestOnly() {
+			// CEL `has(a.b.c)` macro -> nil-safe presence check.
+			chain, err := selectChain(sel)
+			if err != nil {
+				return "", err
+			}
+			return chain, nil
+		}
+		if sel.Operand().Kind() == celast.IdentKind {
+			root := sel.Operand().AsIdent()
+			switch root {
+			case "input":
+				return "in." + goExported(sel.FieldName()), nil
+			case "steps":
+				return "step" + goExported(sel.FieldName()), nil
+			}
+		}
+		opGo, err := celToGo(sel.Operand(), "")
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s.Get%s()", opGo, protoCamel(sel.FieldName())), nil
+
+	case celast.CallKind:
+		call := e.AsCall()
+		fn := call.FunctionName()
+		if call.IsMemberFunction() {
+			if call.Target().Kind() == celast.IdentKind && call.Target().AsIdent() == "auth" && fn == "has_scope" && len(call.Args()) == 1 {
+				argGo, err := celToGo(call.Args()[0], "string")
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("principal.HasScope(%s)", argGo), nil
+			}
+			return "", fmt.Errorf("unsupported member call %q", fn)
+		}
+
+		args := call.Args()
+		switch fn {
+		case "_+_":
+			l, err := celToGo(args[0], "")
+			if err != nil {
+				return "", err
+			}
+			r, err := celToGo(args[1], "")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("(%s + %s)", l, r), nil
+		case "_==_", "_!=_", "_&&_", "_||_", "_<_", "_<=_", "_>_", "_>=_":
+			op := strings.Trim(fn, "_")
+			l, err := celToGo(args[0], "")
+			if err != nil {
+				return "", err
+			}
+			r, err := celToGo(args[1], "")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("(%s %s %s)", l, op, r), nil
+		case "!_":
+			a, err := celToGo(args[0], "bool")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("(!%s)", a), nil
+		case "_[_]":
+			target, err := celToGo(args[0], "")
+			if err != nil {
+				return "", err
+			}
+			key, err := celToGo(args[1], "")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s[%s]", target, key), nil
+		case "_?_:_":
+			cond, err := celToGo(args[0], "bool")
+			if err != nil {
+				return "", err
+			}
+			thenBranch, err := celToGo(args[1], expectedGoType)
+			if err != nil {
+				return "", err
+			}
+			elseBranch, err := celToGo(args[2], expectedGoType)
+			if err != nil {
+				return "", err
+			}
+			retType := expectedGoType
+			if retType == "" {
+				retType = "any"
+			}
+			return fmt.Sprintf("func() %s { if %s { return %s }; return %s }()", retType, cond, thenBranch, elseBranch), nil
+		default:
+			return "", fmt.Errorf("unsupported CEL function %q", fn)
+		}
+
+	default:
+		return "", fmt.Errorf("unsupported CEL expression kind %v", e.Kind())
+	}
+}
+
+func selectChain(sel celast.SelectExpr) (string, error) {
+	opGo, err := celToGo(sel.Operand(), "")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("(%s != nil && %s.Get%s() != nil)", opGo, opGo, protoCamel(sel.FieldName())), nil
+}
+
+func getterChain(path []protoreflect.FieldDescriptor) string {
+	var b strings.Builder
+	for _, fd := range path {
+		fmt.Fprintf(&b, ".Get%s()", protoCamel(string(fd.Name())))
+	}
+	return b.String()
+}
+
+func extractPathParams(path string) []string {
+	var params []string
+	for _, seg := range strings.Split(path, "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			params = append(params, strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"))
+		}
+	}
+	return params
+}
+
+// protoCamel converts snake_case to protoc-gen-go's exact GoCamelCase (e.g. customer_id -> CustomerId).
+func protoCamel(s string) string {
+	var b strings.Builder
+	upperNext := true
+	for _, r := range s {
+		if r == '_' {
+			upperNext = true
+			continue
+		}
+		if upperNext {
+			b.WriteRune(unicode.ToUpper(r))
+			upperNext = false
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func goExported(s string) string {
+	return protoCamel(s)
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

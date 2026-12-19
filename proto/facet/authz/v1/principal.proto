@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package facet.authz.v1;
+
+option go_package = "github.com/xiangma9712/facet/gen/proto/facet/authz/v1;authzv1";
+
+// Surface identifies which entry point originated the request.
+enum Surface {
+  SURFACE_UNSPECIFIED = 0;
+  SURFACE_WEB = 1;
+  SURFACE_MOBILE = 2;
+  SURFACE_MCP = 3;
+  SURFACE_EXTERNAL = 4;
+  SURFACE_INTERNAL = 5;
+}
+
+// ActorKind categorizes the acting entity (direct human, delegated AI agent, OAuth app, or service).
+enum ActorKind {
+  ACTOR_KIND_UNSPECIFIED = 0;
+  ACTOR_KIND_HUMAN = 1;
+  ACTOR_KIND_AI_AGENT = 2;
+  ACTOR_KIND_OAUTH_APP = 3;
+  ACTOR_KIND_SERVICE = 4;
+}
+
+// AssuranceLevel records verification guarantees asserted by the edge during token exchange.
+enum AssuranceLevel {
+  ASSURANCE_LEVEL_UNSPECIFIED = 0;
+  ASSURANCE_LEVEL_STANDARD = 1;
+  ASSURANCE_LEVEL_MFA = 2;
+  ASSURANCE_LEVEL_USER_CONFIRMED = 3;
+}
+
+// Actor follows RFC 8693's `act` claim semantics to represent delegation chains.
+message Actor {
+  string id = 1;
+  ActorKind kind = 2;
+  string client_id = 3;
+  Actor parent = 4;
+}
+
+// Principal is the unified, short-lived identity context exchanged at every BFF
+// and verified uniformly by Core services.
+message Principal {
+  string subject = 1;
+  Actor actor = 2;
+  string tenant_id = 3;
+  Surface surface = 4;
+  repeated string scopes = 5;
+  repeated AssuranceLevel assurances = 6;
+  string token_id = 7;
+  string issuer = 8;
+  int64 issued_at = 9;
+  int64 expires_at = 10;
+}
