@@ -25,6 +25,26 @@ Facet is a **golden path for building presentation-agnostic Core components** in
 
 ---
 
+## 2.5. Progressive Adoption Architecture (Zero Lock-In)
+
+Facet separates its **static governance compiler** (required core) from its **runtime security guard** and its **reference token-exchange stack** (optional batteries-included layer), so teams can adopt one level at a time without replacing existing infrastructure:
+
+| Level | Components | External Runtime Deps | Ideal Adopter |
+|---|---|---|---|
+| **Level 1: Schema, Validator & Minimal Codegen** | `facet validate`, `facet audit`, `facet breaking`, `facet openapi`, `facet gen -client minimal` | Zero `facet/pkg/*` or `connectrpc` deps (stdlib HTTP, pure Go client interfaces, `MCPToolDef`) | Teams with existing gRPC/Envoy/OIDC/MCP stacks who want compile-time safety, data-lineage audits, and reflection-free projections first |
+| **Level 2: Thin Core Authz Guard** | `(facet.authz.v1.rule)`, `(facet.authz.v1.sensitivity)`, `pkg/authz` with `WithPrincipalExtractor` | Minimal Core interceptor (no Facet signing keys or verifier required) | Teams with SPIFFE/mTLS/OIDC gateways who want Default-Deny, AI Policy, Context Witness Guard, and uniform `AuditSink` |
+| **Level 3: Opt-in Reference Stack** | `pkg/auth` (ES384 default / opt-in `pkg/auth/pqc` ML-DSA-65, 3h JWKS rotation, one-time `SignedConfirmationTicket`), `pkg/runtime`, `pkg/tracectx` | Optional reference implementation | New services and PoCs wanting an end-to-end golden path out of the box |
+
+### Field Sensitivity & Data Lineage (`facet.authz.v1.sensitivity`)
+
+Core proto fields can declare `FIELD_SENSITIVITY_PUBLIC`, `INTERNAL`, `PII`, or `SECRET`:
+- `SECRET` is rejected on **every** surface at compile time.
+- `INTERNAL` is rejected on any surface except `internal`.
+- `PII` is rejected on `auth: public` operations and requires a `when:` guard on `mcp`.
+- `facet audit` produces Core RPC authz coverage, a cross-surface Data Lineage matrix, and CI-gateable findings (`missing_authz_rule`, `unannotated_sensitive_field`, `unguarded_pii`, `mcp_unbounded_list`) in `text`, `markdown`, or `json`.
+
+---
+
 ## 3. Token Exchange, Cryptography & 3-Hour Automatic Key Rotation
 
 Every BFF terminates surface-specific authentication (`AuthAdapter` / `ChainAdapters`) and exchanges it for a **short-lived internal token** (`Principal`, default TTL 60s) sent over gRPC metadata (`X-Facet-Internal-Token`):
@@ -59,3 +79,11 @@ $$\text{Allowed} = \text{TokenScope}(\text{scopes}, \text{action}) \;\land\; \te
 - **Dynamic MCP `tools/list` Filtering**: When an `Authorization` header is present (or `FilterToolsByAuth` is enabled), `tools/list` hides tools whose `RequiredScopes` are missing from the caller's `Principal`.
 - **One-Time Cryptographic Confirmation (`SignedConfirmationTicket` + `NonceStore`)**: Destructive MCP tools verify a host/IdP-signed ticket bound to `(jti, subject, tool_name, sha256(canonical_args), exp)`. With a `NonceStore` configured (`InMemoryNonceStore` or Redis/DB-backed for multi-replica BFFs), replayed tickets are rejected with `ErrConfirmationReplayed`. Missing confirmation returns structured recovery hints (`error_code: "confirmation_required"`).
 - **Declarative Input Validation**: Constraints on `input` fields (`required`, `min`, `max`, `min_length`, `max_length`, `pattern`, `enum`) generate `<Op>Input.Validate()` returning HTTP `400` with per-field errors and propagate into OpenAPI 3.1 and MCP `inputSchema`.
+
+---
+
+## 6. Roadmap
+
+- Split `pkg/auth` + `pkg/auth/pqc` reference token-exchange stack into an optional Go module (`contrib/auth`) so Level 1/2 adopters never pull in reference key-rotation or PQC packages transitively.
+- Add native `google.golang.org/grpc` client adapter examples and official MCP Go SDK registration helpers consuming `-client minimal` `MCPToolDef` outputs.
+- Emit TypeScript types/clients from the same CompiledSurface IR alongside OpenAPI 3.1.

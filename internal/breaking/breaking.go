@@ -18,6 +18,21 @@ func (c Change) String() string {
 	return fmt.Sprintf("[%s] %s: %s", c.Rule, c.Target, c.Message)
 }
 
+// FormatMarkdown renders breaking-change results as PR-comment-friendly Markdown.
+func FormatMarkdown(surface string, changes []Change) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Facet Breaking Changes (`%s`)\n\n", surface)
+	if len(changes) == 0 {
+		b.WriteString("No breaking changes detected.\n")
+		return b.String()
+	}
+	b.WriteString("| Rule | Target | Message |\n|---|---|---|\n")
+	for _, ch := range changes {
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", ch.Rule, ch.Target, ch.Message)
+	}
+	return b.String()
+}
+
 // Check compares an older (prev) CompiledSurface against a newer (curr) CompiledSurface
 // and returns all backwards-incompatible surface contract changes.
 func Check(prev, curr *compiler.CompiledSurface) []Change {

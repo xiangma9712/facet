@@ -18,7 +18,7 @@ message Order {
   string status = 4;
   Money total_amount = 5;
   // Internal-only margin in basis points; must never leak to external/MCP surfaces.
-  int32 internal_margin_bps = 6;
+  int32 internal_margin_bps = 6 [(facet.authz.v1.sensitivity) = FIELD_SENSITIVITY_INTERNAL];
   string created_at = 7;
 }
 
@@ -26,10 +26,10 @@ message Customer {
   string id = 1;
   string tenant_id = 2;
   string display_name = 3;
-  string email = 4;
+  string email = 4 [(facet.authz.v1.sensitivity) = FIELD_SENSITIVITY_PII];
   // Internal risk score and sensitive identifiers.
-  int32 internal_risk_score = 5;
-  string ssn_last4 = 6;
+  int32 internal_risk_score = 5 [(facet.authz.v1.sensitivity) = FIELD_SENSITIVITY_INTERNAL];
+  string ssn_last4 = 6 [(facet.authz.v1.sensitivity) = FIELD_SENSITIVITY_SECRET];
 }
 
 message ShippingStatus {

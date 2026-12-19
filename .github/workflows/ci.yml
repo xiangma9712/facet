@@ -39,6 +39,10 @@ jobs:
           go run ./cmd/facet validate -proto /tmp/core.binpb -spec examples/commerce/surfaces/web.surface.yaml
           go run ./cmd/facet validate -proto /tmp/core.binpb -spec examples/commerce/surfaces/mcp.surface.yaml
 
+      - name: Surface governance & data lineage audit
+        run: |
+          go run ./cmd/facet audit -proto /tmp/core.binpb -spec examples/commerce/surfaces/web.surface.yaml -spec examples/commerce/surfaces/mcp.surface.yaml -strict
+
       - name: Vet
         run: go vet ./...
 

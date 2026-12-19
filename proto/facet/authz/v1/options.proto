@@ -38,6 +38,20 @@ message AuthzRule {
   repeated Surface allowed_surfaces = 5;
 }
 
+// FieldSensitivity classifies Core proto fields for compile-time exposure enforcement
+// and static data-lineage auditing across surfaces.
+enum FieldSensitivity {
+  FIELD_SENSITIVITY_UNSPECIFIED = 0;
+  FIELD_SENSITIVITY_PUBLIC = 1;
+  FIELD_SENSITIVITY_INTERNAL = 2;
+  FIELD_SENSITIVITY_PII = 3;
+  FIELD_SENSITIVITY_SECRET = 4;
+}
+
 extend google.protobuf.MethodOptions {
   AuthzRule rule = 50001;
+}
+
+extend google.protobuf.FieldOptions {
+  FieldSensitivity sensitivity = 50002;
 }

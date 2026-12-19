@@ -29,10 +29,11 @@ type Clients struct {
 
 // BFF is the generated "mcp" surface server.
 type BFF struct {
-	Clients   Clients
-	Adapter   auth.AuthAdapter
-	Exchanger auth.TokenExchanger
-	Observer  runtime.StepObserver
+	Clients       Clients
+	Adapter       auth.AuthAdapter
+	Exchanger     auth.TokenExchanger
+	Authenticator runtime.RequestAuthenticator
+	Observer      runtime.StepObserver
 }
 
 func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {
@@ -66,7 +67,7 @@ func ProjectOrderBriefList(items []*commercev1.Order, maxItems int) []OrderBrief
 		n = maxItems
 	}
 	out := make([]OrderBrief, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = ProjectOrderBrief(items[i])
 	}
 	return out

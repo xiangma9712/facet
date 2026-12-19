@@ -887,24 +887,24 @@ const file_examples_commerce_v1_commerce_proto_rawDesc = "" +
 	"#examples/commerce/v1/commerce.proto\x12\x14examples.commerce.v1\x1a\x1cfacet/authz/v1/options.proto\"9\n" +
 	"\x05Money\x12\x14\n" +
 	"\x05cents\x18\x01 \x01(\x03R\x05cents\x12\x1a\n" +
-	"\bcurrency\x18\x02 \x01(\tR\bcurrency\"\xfc\x01\n" +
+	"\bcurrency\x18\x02 \x01(\tR\bcurrency\"\x82\x02\n" +
 	"\x05Order\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1f\n" +
 	"\vcustomer_id\x18\x03 \x01(\tR\n" +
 	"customerId\x12\x16\n" +
 	"\x06status\x18\x04 \x01(\tR\x06status\x12>\n" +
-	"\ftotal_amount\x18\x05 \x01(\v2\x1b.examples.commerce.v1.MoneyR\vtotalAmount\x12.\n" +
-	"\x13internal_margin_bps\x18\x06 \x01(\x05R\x11internalMarginBps\x12\x1d\n" +
+	"\ftotal_amount\x18\x05 \x01(\v2\x1b.examples.commerce.v1.MoneyR\vtotalAmount\x124\n" +
+	"\x13internal_margin_bps\x18\x06 \x01(\x05B\x04\x90\xb5\x18\x02R\x11internalMarginBps\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\a \x01(\tR\tcreatedAt\"\xbd\x01\n" +
+	"created_at\x18\a \x01(\tR\tcreatedAt\"\xcf\x01\n" +
 	"\bCustomer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12!\n" +
-	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x14\n" +
-	"\x05email\x18\x04 \x01(\tR\x05email\x12.\n" +
-	"\x13internal_risk_score\x18\x05 \x01(\x05R\x11internalRiskScore\x12\x1b\n" +
-	"\tssn_last4\x18\x06 \x01(\tR\bssnLast4\"m\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x1a\n" +
+	"\x05email\x18\x04 \x01(\tB\x04\x90\xb5\x18\x03R\x05email\x124\n" +
+	"\x13internal_risk_score\x18\x05 \x01(\x05B\x04\x90\xb5\x18\x02R\x11internalRiskScore\x12!\n" +
+	"\tssn_last4\x18\x06 \x01(\tB\x04\x90\xb5\x18\x04R\bssnLast4\"m\n" +
 	"\x0eShippingStatus\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +

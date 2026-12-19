@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -65,8 +66,14 @@ func (m MapRuleResolver) Resolve(procedure string) (*authzv1.AuthzRule, bool) {
 	return r, ok && r != nil
 }
 
+// PrincipalExtractor resolves a verified *auth.Principal from an existing authentication
+// mechanism (e.g. Envoy/SPIFFE headers, OIDC middleware, or mTLS peer identity) without
+// requiring Facet's reference internal token verifier.
+type PrincipalExtractor func(ctx context.Context, header http.Header) (*auth.Principal, error)
+
 type coreConfig struct {
-	auditSink AuditSink
+	auditSink          AuditSink
+	principalExtractor PrincipalExtractor
 }
 
 // CoreOption configures NewCoreInterceptor.
@@ -79,9 +86,28 @@ func WithAuditSink(sink AuditSink) CoreOption {
 	}
 }
 
+// WithPrincipalExtractor plugs a custom PrincipalExtractor into NewCoreInterceptor,
+// allowing teams with existing auth stacks (SPIFFE/Envoy/OIDC/mTLS) to adopt Level 2
+// Core authorization guards (Default-Deny, Scope, AI Policy, Witness Guard, AuditSink)
+// without adopting Facet's internal token format.
+func WithPrincipalExtractor(fn PrincipalExtractor) CoreOption {
+	return func(c *coreConfig) {
+		c.principalExtractor = fn
+	}
+}
+
+// NewCoreInterceptorWithExtractor builds a Core interceptor backed solely by extractor,
+// without requiring an *auth.Verifier or Facet-issued signing keys.
+func NewCoreInterceptorWithExtractor(extractor PrincipalExtractor, authorizer Authorizer, resolver RuleResolver, opts ...CoreOption) connect.UnaryInterceptorFunc {
+	allOpts := make([]CoreOption, 0, len(opts)+1)
+	allOpts = append(allOpts, WithPrincipalExtractor(extractor))
+	allOpts = append(allOpts, opts...)
+	return NewCoreInterceptor(nil, authorizer, resolver, allOpts...)
+}
+
 // NewCoreInterceptor enforces Facet's Core security contract on every gRPC/Connect invocation:
 //  1. Default-Deny: procedures without an explicit (facet.authz.v1.rule) are rejected.
-//  2. Unified Token Verification: verifies X-Facet-Internal-Token via Verifier (with remote JWKS support).
+//  2. Principal Resolution: uses PrincipalExtractor when configured, otherwise verifies X-Facet-Internal-Token via Verifier.
 //  3. Surface allow-list & Scope check: verifies token scopes and surface binding.
 //  4. AI Agent Policy: enforces DENY or REQUIRE_CONFIRMATION for delegated AI agents.
 //  5. Context Witness Guard: rejects responses if RESOURCE_CHECK_REQUIRED handlers forget authz.Require.
@@ -144,19 +170,35 @@ func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver
 				return resp, err
 			}
 
-			rawToken := req.Header().Get(auth.InternalTokenHeader)
-			if rawToken == "" {
-				err := connect.NewError(connect.CodeUnauthenticated, errors.New("missing internal token header"))
-				record(err)
-				return nil, err
-			}
-
 			var err error
-			principal, err = verifier.VerifyContext(ctx, rawToken)
-			if err != nil {
-				cErr := connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("internal token verification failed: %w", err))
-				record(cErr)
-				return nil, cErr
+			if cfg.principalExtractor != nil {
+				principal, err = cfg.principalExtractor(ctx, req.Header())
+				if err != nil || principal == nil {
+					if err == nil {
+						err = errors.New("principal extractor returned nil principal")
+					}
+					cErr := connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("principal extraction failed: %w", err))
+					record(cErr)
+					return nil, cErr
+				}
+			} else {
+				rawToken := req.Header().Get(auth.InternalTokenHeader)
+				if rawToken == "" {
+					err := connect.NewError(connect.CodeUnauthenticated, errors.New("missing internal token header"))
+					record(err)
+					return nil, err
+				}
+				if verifier == nil {
+					err := connect.NewError(connect.CodeUnauthenticated, errors.New("no token verifier or principal extractor configured"))
+					record(err)
+					return nil, err
+				}
+				principal, err = verifier.VerifyContext(ctx, rawToken)
+				if err != nil {
+					cErr := connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("internal token verification failed: %w", err))
+					record(cErr)
+					return nil, cErr
+				}
 			}
 
 			if len(rule.GetAllowedSurfaces()) > 0 {

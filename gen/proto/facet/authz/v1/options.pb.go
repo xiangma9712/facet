@@ -126,6 +126,63 @@ func (AIAgentPolicy) EnumDescriptor() ([]byte, []int) {
 	return file_facet_authz_v1_options_proto_rawDescGZIP(), []int{1}
 }
 
+// FieldSensitivity classifies Core proto fields for compile-time exposure enforcement
+// and static data-lineage auditing across surfaces.
+type FieldSensitivity int32
+
+const (
+	FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED FieldSensitivity = 0
+	FieldSensitivity_FIELD_SENSITIVITY_PUBLIC      FieldSensitivity = 1
+	FieldSensitivity_FIELD_SENSITIVITY_INTERNAL    FieldSensitivity = 2
+	FieldSensitivity_FIELD_SENSITIVITY_PII         FieldSensitivity = 3
+	FieldSensitivity_FIELD_SENSITIVITY_SECRET      FieldSensitivity = 4
+)
+
+// Enum value maps for FieldSensitivity.
+var (
+	FieldSensitivity_name = map[int32]string{
+		0: "FIELD_SENSITIVITY_UNSPECIFIED",
+		1: "FIELD_SENSITIVITY_PUBLIC",
+		2: "FIELD_SENSITIVITY_INTERNAL",
+		3: "FIELD_SENSITIVITY_PII",
+		4: "FIELD_SENSITIVITY_SECRET",
+	}
+	FieldSensitivity_value = map[string]int32{
+		"FIELD_SENSITIVITY_UNSPECIFIED": 0,
+		"FIELD_SENSITIVITY_PUBLIC":      1,
+		"FIELD_SENSITIVITY_INTERNAL":    2,
+		"FIELD_SENSITIVITY_PII":         3,
+		"FIELD_SENSITIVITY_SECRET":      4,
+	}
+)
+
+func (x FieldSensitivity) Enum() *FieldSensitivity {
+	p := new(FieldSensitivity)
+	*p = x
+	return p
+}
+
+func (x FieldSensitivity) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FieldSensitivity) Descriptor() protoreflect.EnumDescriptor {
+	return file_facet_authz_v1_options_proto_enumTypes[2].Descriptor()
+}
+
+func (FieldSensitivity) Type() protoreflect.EnumType {
+	return &file_facet_authz_v1_options_proto_enumTypes[2]
+}
+
+func (x FieldSensitivity) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FieldSensitivity.Descriptor instead.
+func (FieldSensitivity) EnumDescriptor() ([]byte, []int) {
+	return file_facet_authz_v1_options_proto_rawDescGZIP(), []int{2}
+}
+
 // AuthzRule declares the Core-side authorization contract for an RPC method.
 // Surface-specific concerns (HTTP routes, MCP prompts, UI shaping) do NOT belong here.
 type AuthzRule struct {
@@ -218,12 +275,26 @@ var file_facet_authz_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 		Tag:           "bytes,50001,opt,name=rule",
 		Filename:      "facet/authz/v1/options.proto",
 	},
+	{
+		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
+		ExtensionType: (*FieldSensitivity)(nil),
+		Field:         50002,
+		Name:          "facet.authz.v1.sensitivity",
+		Tag:           "varint,50002,opt,name=sensitivity,enum=facet.authz.v1.FieldSensitivity",
+		Filename:      "facet/authz/v1/options.proto",
+	},
 }
 
 // Extension fields to descriptorpb.MethodOptions.
 var (
 	// optional facet.authz.v1.AuthzRule rule = 50001;
 	E_Rule = &file_facet_authz_v1_options_proto_extTypes[0]
+)
+
+// Extension fields to descriptorpb.FieldOptions.
+var (
+	// optional facet.authz.v1.FieldSensitivity sensitivity = 50002;
+	E_Sensitivity = &file_facet_authz_v1_options_proto_extTypes[1]
 )
 
 var File_facet_authz_v1_options_proto protoreflect.FileDescriptor
@@ -245,8 +316,15 @@ const file_facet_authz_v1_options_proto_rawDesc = "" +
 	"\x1bAI_AGENT_POLICY_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15AI_AGENT_POLICY_ALLOW\x10\x01\x12(\n" +
 	"$AI_AGENT_POLICY_REQUIRE_CONFIRMATION\x10\x02\x12\x18\n" +
-	"\x14AI_AGENT_POLICY_DENY\x10\x03:O\n" +
-	"\x04rule\x12\x1e.google.protobuf.MethodOptions\x18ц\x03 \x01(\v2\x19.facet.authz.v1.AuthzRuleR\x04ruleB\xbb\x01\n" +
+	"\x14AI_AGENT_POLICY_DENY\x10\x03*\xac\x01\n" +
+	"\x10FieldSensitivity\x12!\n" +
+	"\x1dFIELD_SENSITIVITY_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18FIELD_SENSITIVITY_PUBLIC\x10\x01\x12\x1e\n" +
+	"\x1aFIELD_SENSITIVITY_INTERNAL\x10\x02\x12\x19\n" +
+	"\x15FIELD_SENSITIVITY_PII\x10\x03\x12\x1c\n" +
+	"\x18FIELD_SENSITIVITY_SECRET\x10\x04:O\n" +
+	"\x04rule\x12\x1e.google.protobuf.MethodOptions\x18ц\x03 \x01(\v2\x19.facet.authz.v1.AuthzRuleR\x04rule:c\n" +
+	"\vsensitivity\x12\x1d.google.protobuf.FieldOptions\x18҆\x03 \x01(\x0e2 .facet.authz.v1.FieldSensitivityR\vsensitivityB\xbb\x01\n" +
 	"\x12com.facet.authz.v1B\fOptionsProtoP\x01Z=github.com/xiangma9712/facet/gen/proto/facet/authz/v1;authzv1\xa2\x02\x03FAX\xaa\x02\x0eFacet.Authz.V1\xca\x02\x0eFacet\\Authz\\V1\xe2\x02\x1aFacet\\Authz\\V1\\GPBMetadata\xea\x02\x10Facet::Authz::V1b\x06proto3"
 
 var (
@@ -261,25 +339,29 @@ func file_facet_authz_v1_options_proto_rawDescGZIP() []byte {
 	return file_facet_authz_v1_options_proto_rawDescData
 }
 
-var file_facet_authz_v1_options_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_facet_authz_v1_options_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_facet_authz_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_facet_authz_v1_options_proto_goTypes = []any{
 	(ResourceCheck)(0),                 // 0: facet.authz.v1.ResourceCheck
 	(AIAgentPolicy)(0),                 // 1: facet.authz.v1.AIAgentPolicy
-	(*AuthzRule)(nil),                  // 2: facet.authz.v1.AuthzRule
-	(Surface)(0),                       // 3: facet.authz.v1.Surface
-	(*descriptorpb.MethodOptions)(nil), // 4: google.protobuf.MethodOptions
+	(FieldSensitivity)(0),              // 2: facet.authz.v1.FieldSensitivity
+	(*AuthzRule)(nil),                  // 3: facet.authz.v1.AuthzRule
+	(Surface)(0),                       // 4: facet.authz.v1.Surface
+	(*descriptorpb.MethodOptions)(nil), // 5: google.protobuf.MethodOptions
+	(*descriptorpb.FieldOptions)(nil),  // 6: google.protobuf.FieldOptions
 }
 var file_facet_authz_v1_options_proto_depIdxs = []int32{
 	0, // 0: facet.authz.v1.AuthzRule.resource_check:type_name -> facet.authz.v1.ResourceCheck
 	1, // 1: facet.authz.v1.AuthzRule.ai_agent_policy:type_name -> facet.authz.v1.AIAgentPolicy
-	3, // 2: facet.authz.v1.AuthzRule.allowed_surfaces:type_name -> facet.authz.v1.Surface
-	4, // 3: facet.authz.v1.rule:extendee -> google.protobuf.MethodOptions
-	2, // 4: facet.authz.v1.rule:type_name -> facet.authz.v1.AuthzRule
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	4, // [4:5] is the sub-list for extension type_name
-	3, // [3:4] is the sub-list for extension extendee
+	4, // 2: facet.authz.v1.AuthzRule.allowed_surfaces:type_name -> facet.authz.v1.Surface
+	5, // 3: facet.authz.v1.rule:extendee -> google.protobuf.MethodOptions
+	6, // 4: facet.authz.v1.sensitivity:extendee -> google.protobuf.FieldOptions
+	3, // 5: facet.authz.v1.rule:type_name -> facet.authz.v1.AuthzRule
+	2, // 6: facet.authz.v1.sensitivity:type_name -> facet.authz.v1.FieldSensitivity
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	5, // [5:7] is the sub-list for extension type_name
+	3, // [3:5] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
 }
 
@@ -294,9 +376,9 @@ func file_facet_authz_v1_options_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_facet_authz_v1_options_proto_rawDesc), len(file_facet_authz_v1_options_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   1,
-			NumExtensions: 1,
+			NumExtensions: 2,
 			NumServices:   0,
 		},
 		GoTypes:           file_facet_authz_v1_options_proto_goTypes,

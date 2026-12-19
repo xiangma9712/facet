@@ -236,3 +236,145 @@ operations:
 		})
 	}
 }
+
+func TestFieldSensitivityEnforcement(t *testing.T) {
+	files, err := compiler.LoadProtoFiles(t.Context(), protoRoot(t))
+	if err != nil {
+		t.Fatalf("LoadProtoFiles: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name: "SECRET field rejected in view on any surface",
+			yaml: `
+version: v1
+surface: web
+transport: { type: http }
+auth: { scope_ceiling: ["customers:read"] }
+views:
+  CustomerLeak:
+    source: examples.commerce.v1.Customer
+    pick:
+      ssn: ssn_last4
+operations:
+  - name: ping
+    http: { method: GET, path: "/ping" }
+    auth: public
+    handler: custom
+    input: {}
+    output: { ok: bool }
+`,
+			wantErr: "SECRET field examples.commerce.v1.Customer.ssn_last4",
+		},
+		{
+			name: "INTERNAL field rejected on web surface",
+			yaml: `
+version: v1
+surface: web
+transport: { type: http }
+auth: { scope_ceiling: ["orders:read"] }
+views:
+  OrderLeak:
+    source: examples.commerce.v1.Order
+    pick:
+      margin: internal_margin_bps
+operations:
+  - name: ping
+    http: { method: GET, path: "/ping" }
+    auth: public
+    handler: custom
+    input: {}
+    output: { ok: bool }
+`,
+			wantErr: "INTERNAL field examples.commerce.v1.Order.internal_margin_bps",
+		},
+		{
+			name: "INTERNAL field rejected in CEL output on mcp surface",
+			yaml: `
+version: v1
+surface: mcp
+transport: { type: mcp }
+auth: { scope_ceiling: ["orders:read"] }
+operations:
+  - name: leak_margin
+    mcp: { read_only: true }
+    input: { id: string }
+    steps:
+      - id: order
+        call: examples.commerce.v1.OrderService/GetOrder
+        with: { id: "input.id" }
+    output:
+      margin: "steps.order.order.internal_margin_bps"
+`,
+			wantErr: "INTERNAL field examples.commerce.v1.Order.internal_margin_bps",
+		},
+		{
+			name: "PII field rejected on mcp without when guard",
+			yaml: `
+version: v1
+surface: mcp
+transport: { type: mcp }
+auth: { scope_ceiling: ["customers:read"] }
+operations:
+  - name: get_customer
+    mcp: { read_only: true }
+    input: { id: string }
+    steps:
+      - id: cust
+        call: examples.commerce.v1.CustomerService/GetCustomer
+        with: { id: "input.id" }
+    output:
+      email: "steps.cust.customer.email"
+`,
+			wantErr: "PII field examples.commerce.v1.Customer.email",
+		},
+		{
+			name: "PII field allowed on web when guarded with when clause",
+			yaml: `
+version: v1
+surface: web
+transport: { type: http }
+auth: { scope_ceiling: ["customers:read", "pii:read"] }
+operations:
+  - name: get_customer
+    http: { method: GET, path: "/customers/{id}" }
+    input: { id: string }
+    steps:
+      - id: cust
+        call: examples.commerce.v1.CustomerService/GetCustomer
+        with: { id: "input.id" }
+    output:
+      email:
+        expr: "steps.cust.customer.email"
+        when: "auth.has_scope('pii:read')"
+`,
+			wantErr: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := spec.Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("spec.Parse unexpected error: %v", err)
+			}
+			_, err = compiler.CompileWithFiles(files, s)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected compile success, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+}

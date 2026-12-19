@@ -1,4 +1,4 @@
-.PHONY: proto gen openapi validate breaking test lint modernize vuln check demo
+.PHONY: proto gen openapi validate audit breaking test lint modernize vuln check demo
 
 proto:
 	buf lint
@@ -7,6 +7,9 @@ proto:
 validate:
 	go run ./cmd/facet validate -proto proto -spec examples/commerce/surfaces/web.surface.yaml
 	go run ./cmd/facet validate -proto proto -spec examples/commerce/surfaces/mcp.surface.yaml
+
+audit:
+	go run ./cmd/facet audit -proto proto -spec examples/commerce/surfaces/web.surface.yaml -spec examples/commerce/surfaces/mcp.surface.yaml -strict
 
 gen:
 	go run ./cmd/facet gen -proto proto -spec examples/commerce/surfaces/web.surface.yaml -out examples/commerce/gen/webbff/bff_gen.go
@@ -31,7 +34,7 @@ modernize:
 vuln:
 	govulncheck ./...
 
-check: validate lint modernize vuln test breaking
+check: validate audit lint modernize vuln test breaking
 
 demo:
 	go run ./examples/commerce/cmd/demo

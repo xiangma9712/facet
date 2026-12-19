@@ -63,6 +63,25 @@ func ExchangeOptionalRequestContext(ctx context.Context, r *http.Request, adapte
 	return ctx, principal, nil
 }
 
+// RequestAuthenticator authenticates an incoming HTTP request and returns a context
+// populated with caller identity (and optional downstream credentials).
+// When optional is true, missing credentials should succeed with an anonymous context,
+// while malformed/invalid credentials must still return an error.
+type RequestAuthenticator func(ctx context.Context, r *http.Request, optional bool) (context.Context, error)
+
+// TokenExchangeAuthenticator wraps Facet's reference AuthAdapter + TokenExchanger
+// stack as a RequestAuthenticator for generated BFFs.
+func TokenExchangeAuthenticator(adapter auth.AuthAdapter, exchanger auth.TokenExchanger, opts auth.ExchangeOptions) RequestAuthenticator {
+	return func(ctx context.Context, r *http.Request, optional bool) (context.Context, error) {
+		if optional {
+			nextCtx, _, err := ExchangeOptionalRequestContext(ctx, r, adapter, exchanger, opts)
+			return nextCtx, err
+		}
+		nextCtx, _, err := ExchangeRequestContext(ctx, r, adapter, exchanger, opts)
+		return nextCtx, err
+	}
+}
+
 // WriteAuthError writes an HTTP authentication failure, emitting WWW-Authenticate
 // when err is or wraps an *auth.ChallengeError (e.g. MCP OAuth 2.1 / RFC 9728).
 func WriteAuthError(w http.ResponseWriter, err error) {

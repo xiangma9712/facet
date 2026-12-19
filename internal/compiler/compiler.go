@@ -136,7 +136,7 @@ func CompileWithFiles(files *protoregistry.Files, s *spec.SurfaceSpec) (*Compile
 	viewNames := sortedKeys(s.Views)
 	for _, vname := range viewNames {
 		vs := s.Views[vname]
-		cv, err := compileView(files, vname, vs)
+		cv, err := compileView(files, s.Surface, vname, vs)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +164,7 @@ func CompileWithFiles(files *protoregistry.Files, s *spec.SurfaceSpec) (*Compile
 	return out, nil
 }
 
-func compileView(files *protoregistry.Files, name string, vs spec.ViewSpec) (*CompiledView, error) {
+func compileView(files *protoregistry.Files, surface, name string, vs spec.ViewSpec) (*CompiledView, error) {
 	desc, err := files.FindDescriptorByName(protoreflect.FullName(vs.Source))
 	if err != nil {
 		return nil, fmt.Errorf("view %q: source message %q not found: %w", name, vs.Source, err)
@@ -188,6 +188,11 @@ func compileView(files *protoregistry.Files, name string, vs spec.ViewSpec) (*Co
 		chain, err := resolveFieldPath(md, srcPath)
 		if err != nil {
 			return nil, fmt.Errorf("view %q field %q: %w", name, outField, err)
+		}
+		for _, fd := range chain {
+			if err := checkFieldSensitivityForSurface(surface, fd, fmt.Sprintf("view %q field %q", name, outField)); err != nil {
+				return nil, err
+			}
 		}
 		leaf := chain[len(chain)-1]
 		goType, err := protoFieldGoType(leaf)
@@ -313,7 +318,7 @@ func compileOperation(
 			if err != nil {
 				return nil, fmt.Errorf("step %q: %w", st.ID, err)
 			}
-			rule, err := extractAuthzRule(md)
+			rule, err := ExtractAuthzRule(md)
 			if err != nil {
 				return nil, fmt.Errorf("step %q (%s): %w", st.ID, st.Call, err)
 			}
@@ -455,6 +460,12 @@ func compileOperation(
 			cof.JSONType = jsonType
 		}
 
+		for _, fd := range ExtractOutputFieldRefs(views, cop, cof) {
+			if err := checkFieldSensitivity(s.Surface, authMode, cof.WhenExpr != nil, fd, "output."+outName); err != nil {
+				return nil, err
+			}
+		}
+
 		cop.Output = append(cop.Output, cof)
 	}
 
@@ -489,7 +500,8 @@ func validateSurfaceAuthz(s *spec.SurfaceSpec, op spec.OperationSpec, authMode s
 	return nil
 }
 
-func extractAuthzRule(md protoreflect.MethodDescriptor) (*authzv1.AuthzRule, error) {
+// ExtractAuthzRule extracts the (facet.authz.v1.rule) MethodOptions extension from md.
+func ExtractAuthzRule(md protoreflect.MethodDescriptor) (*authzv1.AuthzRule, error) {
 	opts := md.Options()
 	if opts == nil {
 		return nil, nil
@@ -510,6 +522,173 @@ func extractAuthzRule(md protoreflect.MethodDescriptor) (*authzv1.AuthzRule, err
 	ext := proto.GetExtension(&concrete, authzv1.E_Rule)
 	rule, _ := ext.(*authzv1.AuthzRule)
 	return rule, nil
+}
+
+// ExtractFieldSensitivity extracts the (facet.authz.v1.sensitivity) FieldOptions extension from fd.
+func ExtractFieldSensitivity(fd protoreflect.FieldDescriptor) (authzv1.FieldSensitivity, error) {
+	opts := fd.Options()
+	if opts == nil {
+		return authzv1.FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED, nil
+	}
+	raw, err := proto.Marshal(opts)
+	if err != nil {
+		return authzv1.FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED, fmt.Errorf("marshal field options for %s: %w", fd.FullName(), err)
+	}
+	var concrete descriptorpb.FieldOptions
+	if err := proto.Unmarshal(raw, &concrete); err != nil {
+		return authzv1.FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED, fmt.Errorf("unmarshal field options for %s: %w", fd.FullName(), err)
+	}
+	if !proto.HasExtension(&concrete, authzv1.E_Sensitivity) {
+		return authzv1.FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED, nil
+	}
+	ext := proto.GetExtension(&concrete, authzv1.E_Sensitivity)
+	sens, _ := ext.(authzv1.FieldSensitivity)
+	return sens, nil
+}
+
+func checkFieldSensitivityForSurface(surface string, fd protoreflect.FieldDescriptor, location string) error {
+	sens, err := ExtractFieldSensitivity(fd)
+	if err != nil {
+		return fmt.Errorf("%s: %w", location, err)
+	}
+	switch sens {
+	case authzv1.FieldSensitivity_FIELD_SENSITIVITY_SECRET:
+		return fmt.Errorf("field sensitivity violation: %s exposes SECRET field %s", location, fd.FullName())
+	case authzv1.FieldSensitivity_FIELD_SENSITIVITY_INTERNAL:
+		if surface != "internal" {
+			return fmt.Errorf("field sensitivity violation: %s exposes INTERNAL field %s on surface %q", location, fd.FullName(), surface)
+		}
+	}
+	return nil
+}
+
+func checkFieldSensitivity(surface, authMode string, guarded bool, fd protoreflect.FieldDescriptor, location string) error {
+	if err := checkFieldSensitivityForSurface(surface, fd, location); err != nil {
+		return err
+	}
+	sens, err := ExtractFieldSensitivity(fd)
+	if err != nil {
+		return fmt.Errorf("%s: %w", location, err)
+	}
+	if sens == authzv1.FieldSensitivity_FIELD_SENSITIVITY_PII {
+		if authMode == "public" {
+			return fmt.Errorf("field sensitivity violation: %s exposes PII field %s on auth: public operation", location, fd.FullName())
+		}
+		if surface == "mcp" && !guarded {
+			return fmt.Errorf("field sensitivity violation: %s exposes PII field %s on MCP surface without a when: guard", location, fd.FullName())
+		}
+	}
+	return nil
+}
+
+// ExtractOutputFieldRefs returns all Core proto FieldDescriptors referenced by an operation output field
+// (either via a View whitelist or via CEL select chains rooted at steps.<stepID>).
+func ExtractOutputFieldRefs(views map[string]*CompiledView, op *CompiledOperation, out *CompiledOutputField) []protoreflect.FieldDescriptor {
+	var refs []protoreflect.FieldDescriptor
+	seen := map[protoreflect.FullName]struct{}{}
+	add := func(fd protoreflect.FieldDescriptor) {
+		if fd == nil {
+			return
+		}
+		if _, ok := seen[fd.FullName()]; ok {
+			return
+		}
+		seen[fd.FullName()] = struct{}{}
+		refs = append(refs, fd)
+	}
+	if out.IsView {
+		if cv, ok := views[out.ViewName]; ok {
+			for _, f := range cv.Fields {
+				for _, fd := range f.Path {
+					add(fd)
+				}
+			}
+		}
+		return refs
+	}
+	if out.ValueExpr == nil || out.ValueExpr.AST == nil {
+		return refs
+	}
+	var walk func(e celast.Expr)
+	walk = func(e celast.Expr) {
+		switch e.Kind() {
+		case celast.SelectKind:
+			if fields := resolveCELStepSelect(op, e); len(fields) > 0 {
+				for _, fd := range fields {
+					add(fd)
+				}
+				return
+			}
+			walk(e.AsSelect().Operand())
+		case celast.CallKind:
+			call := e.AsCall()
+			if call.IsMemberFunction() {
+				walk(call.Target())
+			}
+			for _, arg := range call.Args() {
+				walk(arg)
+			}
+		case celast.ListKind:
+			for _, el := range e.AsList().Elements() {
+				walk(el)
+			}
+		case celast.StructKind:
+			for _, f := range e.AsStruct().Fields() {
+				walk(f.AsStructField().Value())
+			}
+		case celast.MapKind:
+			for _, ent := range e.AsMap().Entries() {
+				me := ent.AsMapEntry()
+				walk(me.Key())
+				walk(me.Value())
+			}
+		case celast.ComprehensionKind:
+			comp := e.AsComprehension()
+			walk(comp.IterRange())
+			walk(comp.AccuInit())
+			walk(comp.LoopCondition())
+			walk(comp.LoopStep())
+			walk(comp.Result())
+		}
+	}
+	walk(out.ValueExpr.AST.NativeRep().Expr())
+	return refs
+}
+
+func resolveCELStepSelect(op *CompiledOperation, e celast.Expr) []protoreflect.FieldDescriptor {
+	var names []string
+	cur := e
+	for cur.Kind() == celast.SelectKind {
+		sel := cur.AsSelect()
+		if sel.IsTestOnly() {
+			return nil
+		}
+		names = append(names, sel.FieldName())
+		cur = sel.Operand()
+	}
+	if cur.Kind() != celast.IdentKind || cur.AsIdent() != "steps" || len(names) < 2 {
+		return nil
+	}
+	slices.Reverse(names)
+	st, ok := op.Steps[names[0]]
+	if !ok || st.Kind != StepKindRPC || st.Method == nil {
+		return nil
+	}
+	msg := st.Method.Output()
+	var chain []protoreflect.FieldDescriptor
+	for i := 1; i < len(names); i++ {
+		fd := msg.Fields().ByName(protoreflect.Name(names[i]))
+		if fd == nil {
+			return chain
+		}
+		chain = append(chain, fd)
+		if fd.Kind() == protoreflect.MessageKind && !fd.IsList() && !fd.IsMap() {
+			msg = fd.Message()
+		} else {
+			break
+		}
+	}
+	return chain
 }
 
 func buildCELEnv(files *protoregistry.Files, cop *CompiledOperation) (*cel.Env, error) {

@@ -45,11 +45,12 @@ type CustomHandlers interface {
 
 // BFF is the generated "web" surface server.
 type BFF struct {
-	Clients   Clients
-	Adapter   auth.AuthAdapter
-	Exchanger auth.TokenExchanger
-	Observer  runtime.StepObserver
-	Custom    CustomHandlers
+	Clients       Clients
+	Adapter       auth.AuthAdapter
+	Exchanger     auth.TokenExchanger
+	Authenticator runtime.RequestAuthenticator
+	Observer      runtime.StepObserver
+	Custom        CustomHandlers
 }
 
 func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger, custom CustomHandlers) *BFF {
@@ -85,7 +86,7 @@ func ProjectOrderSummaryList(items []*commercev1.Order, maxItems int) []OrderSum
 		n = maxItems
 	}
 	out := make([]OrderSummary, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = ProjectOrderSummary(items[i])
 	}
 	return out
@@ -398,7 +399,11 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orders", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
-		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if b.Authenticator != nil {
+			ctx, err = b.Authenticator(ctx, r, false)
+		} else {
+			ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		}
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -427,7 +432,11 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orders/{order_id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
-		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if b.Authenticator != nil {
+			ctx, err = b.Authenticator(ctx, r, false)
+		} else {
+			ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		}
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -451,7 +460,11 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/orders/{order_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
-		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if b.Authenticator != nil {
+			ctx, err = b.Authenticator(ctx, r, false)
+		} else {
+			ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		}
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -477,7 +490,11 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/orders/bulk-cancel", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
-		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if b.Authenticator != nil {
+			ctx, err = b.Authenticator(ctx, r, false)
+		} else {
+			ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		}
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -514,7 +531,11 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
-		ctx, _, err = runtime.ExchangeOptionalRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if b.Authenticator != nil {
+			ctx, err = b.Authenticator(ctx, r, true)
+		} else {
+			ctx, _, err = runtime.ExchangeOptionalRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		}
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
