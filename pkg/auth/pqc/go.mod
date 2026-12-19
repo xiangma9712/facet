@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/cloudflare/circl v1.6.5
-	github.com/xiangma9712/facet v0.0.0
+	github.com/xiangma9712/facet v0.1.0
 )
 
 require (

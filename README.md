@@ -180,7 +180,7 @@ The repository uses a **5-module `go.work` workspace** (`.`, `cmd/facet`, `pkg/a
 - `schemas/surface.v1.schema.json` — JSON Schema Draft 2020-12 for Surface Spec IDE autocomplete & validation
 - `site/` — Single-file static landing page published via GitHub Pages (`https://xiangma9712.github.io/facet/`)
 - `llms.txt` — Concise index of CLI flags, modules, and Level 1 workflow for coding agents
-- `cmd/facet/` *(separate module)* — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-exclude-pkg ...] [-against ...] [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI (install via `go install github.com/xiangma9712/facet/cmd/facet@latest` once tagged)
+- `cmd/facet/` *(separate module)* — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-exclude-pkg ...] [-against ...] [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI (install via `go install github.com/xiangma9712/facet/cmd/facet@latest`)
 - `cmd/facet/internal/spec/`, `compiler/`, `codegen/`, `audit/`, `breaking/` — Spec parser, `.proto`/`.binpb` + `cel-go` compiler, Go (`connect` / `minimal` with `ErrorWriter`) & OpenAPI 3.1 generators (with Golden tests), leaf-field governance/lineage auditor with baseline diff, breaking-change checker
 - `pkg/authz/` — Transport-agnostic `Engine`, Connect Core Interceptor (Default-Deny, AI Policy, Context Witness Guard, `AuditSink`, pluggable `WithPrincipalExtractor`), `CapabilityServer`, `Authorizer`
 - `pkg/authz/grpc/` *(separate module)* — Standard `google.golang.org/grpc` unary server & client interceptors (`authzgrpc.NewUnaryServerInterceptor`, `NewUnaryServerInterceptorWithExtractor`, `NewUnaryClientInterceptor`)

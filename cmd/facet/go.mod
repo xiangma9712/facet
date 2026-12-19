@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	cel.dev/cel-go v0.33.5
 	github.com/bufbuild/protocompile v0.14.1
-	github.com/xiangma9712/facet v0.0.0
+	github.com/xiangma9712/facet v0.1.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
