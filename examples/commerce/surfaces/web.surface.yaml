@@ -7,7 +7,7 @@ transport:
 
 auth:
   adapter: web_session
-  exchange: local_ed25519
+  exchange: local_es384
   scope_ceiling:
     - "orders:read"
     - "orders:cancel"
@@ -26,6 +26,29 @@ views:
       created_at: created_at
 
 operations:
+  - name: list_orders
+    description: "List viewer's orders with optional status filter and cursor pagination"
+    http:
+      method: GET
+      path: /api/orders
+      query: [status, limit, cursor]
+    input:
+      status: string
+      limit: int64
+      cursor: string
+    steps:
+      - id: list
+        call: examples.commerce.v1.OrderService/ListOrders
+        with:
+          status: "input.status"
+          limit: "input.limit"
+          cursor: "input.cursor"
+    output:
+      orders:
+        view: OrderSummary
+        from: "steps.list.orders"
+      next_cursor: "steps.list.next_cursor"
+
   - name: get_order_page
     description: "Fetch order, customer, shipping status, and UI action capabilities in a single round-trip"
     http:

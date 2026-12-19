@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
+	"connectrpc.com/connect"
 	"github.com/xiangma9712/facet/pkg/auth"
 )
 
@@ -146,14 +148,23 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		ctx, err := s.authenticateToolCall(r, tool, params)
+		ctx, reqID := EnsureRequestID(w, r)
+		authCtx, err := s.authenticateToolCall(r.WithContext(ctx), tool, params)
 		if err != nil {
 			if isToolError(err) {
+				hint := map[string]any{
+					"error_code":            "confirmation_invalid",
+					"tool":                  tool.Name,
+					"requires_confirmation": true,
+					"message":               err.Error(),
+					"request_id":            reqID,
+				}
 				WriteJSON(w, http.StatusOK, jsonRPCResponse{
 					JSONRPC: "2.0",
 					ID:      req.ID,
 					Result: map[string]any{
-						"isError": true,
+						"isError":           true,
+						"structuredContent": hint,
 						"content": []map[string]any{
 							{"type": "text", "text": err.Error()},
 						},
@@ -166,15 +177,17 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		out, err := tool.Handler(ctx, params.Arguments)
+		out, err := tool.Handler(authCtx, params.Arguments)
 		if err != nil {
+			msg, hint := sanitizeMCPError(tool, params.Arguments, reqID, err)
 			WriteJSON(w, http.StatusOK, jsonRPCResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Result: map[string]any{
-					"isError": true,
+					"isError":           true,
+					"structuredContent": hint,
 					"content": []map[string]any{
-						{"type": "text", "text": err.Error()},
+						{"type": "text", "text": msg},
 					},
 				},
 			})
@@ -265,4 +278,32 @@ func (s *MCPServer) authenticateToolCall(r *http.Request, tool MCPTool, params m
 	ctx := auth.ContextWithPrincipal(r.Context(), principal)
 	ctx = auth.ContextWithRawToken(ctx, token)
 	return ctx, nil
+}
+
+func sanitizeMCPError(tool MCPTool, rawArgs json.RawMessage, reqID string, err error) (string, map[string]any) {
+	hint := map[string]any{
+		"tool":       tool.Name,
+		"request_id": reqID,
+	}
+	code := connect.CodeOf(err)
+	hint["error_code"] = code.String()
+
+	if code == connect.CodeInternal {
+		hint["message"] = "internal server error"
+		hint["retryable"] = true
+		return "internal server error", hint
+	}
+
+	msg := err.Error()
+	hint["message"] = msg
+	if tool.RequireConfirmation && code == connect.CodePermissionDenied && strings.Contains(msg, "confirmation") {
+		hint["error_code"] = "confirmation_required"
+		hint["requires_confirmation"] = true
+		hint["next_action"] = "Obtain a signed confirmation_token from the user/host for this exact tool and arguments, then retry with _meta.confirmation_token."
+		var argsObj any
+		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &argsObj) == nil {
+			hint["arguments"] = argsObj
+		}
+	}
+	return msg, hint
 }

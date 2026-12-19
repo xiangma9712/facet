@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package facet.authz.v1;
+
+option go_package = "github.com/xiangma9712/facet/gen/proto/facet/authz/v1;authzv1";
+
+import "facet/authz/v1/options.proto";
+
+message EvaluateCapabilitiesRequest {
+  string resource = 1;
+  repeated string actions = 2;
+}
+
+message EvaluateCapabilitiesResponse {
+  map<string, bool> allowed = 1;
+}
+
+// CapabilityService runs inside Core so separate-process BFFs can evaluate UI
+// capability flags (e.g. can_cancel, can_delete) over gRPC without holding direct
+// connections to Core's policy engine or database.
+service CapabilityService {
+  rpc EvaluateCapabilities(EvaluateCapabilitiesRequest) returns (EvaluateCapabilitiesResponse) {
+    option (facet.authz.v1.rule) = {
+      resource_check: RESOURCE_CHECK_EXEMPT
+      ai_agent_policy: AI_AGENT_POLICY_ALLOW
+    };
+  }
+}

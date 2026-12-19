@@ -68,10 +68,14 @@ func NewMCPBearerChallenge(resourceMetadataURL, errCode, description string) *Ch
 	if msg == "" {
 		msg = "authentication required"
 	}
+	wrapped := ErrUnauthenticated
+	if errCode == "" {
+		wrapped = ErrNoCredentials
+	}
 	return &ChallengeError{
 		StatusCode:      http.StatusUnauthorized,
 		WWWAuthenticate: hdr,
 		Message:         msg,
-		Err:             ErrUnauthenticated,
+		Err:             wrapped,
 	}
 }

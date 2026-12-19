@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -30,7 +29,6 @@ type ConfirmationRequest struct {
 
 // ConfirmationVerifier verifies out-of-band or host-signed human confirmation
 // before the edge promotes AssuranceUserConfirmed into the exchanged internal token.
-// This prevents prompt-injected AI agents from self-asserting confirmation.
 type ConfirmationVerifier interface {
 	VerifyConfirmation(ctx context.Context, req ConfirmationRequest) error
 }
@@ -51,9 +49,7 @@ type ConfirmationClaims struct {
 	ExpiresAt int64  `json:"exp"`
 }
 
-// CanonicalArgsHash computes a deterministic SHA-256 digest of JSON tool arguments
-// so a confirmation ticket for one payload (e.g. order_id=ord_1) cannot be replayed
-// against a different payload (e.g. order_id=ord_2).
+// CanonicalArgsHash computes a deterministic SHA-256 digest of JSON tool arguments.
 func CanonicalArgsHash(rawArgs json.RawMessage) (string, error) {
 	var normalized any
 	if len(rawArgs) == 0 {
@@ -61,7 +57,6 @@ func CanonicalArgsHash(rawArgs json.RawMessage) (string, error) {
 	} else if err := json.Unmarshal(rawArgs, &normalized); err != nil {
 		return "", fmt.Errorf("canonicalize args: %w", err)
 	}
-	// Go's encoding/json deterministically sorts map keys.
 	canon, err := json.Marshal(normalized)
 	if err != nil {
 		return "", err
@@ -70,20 +65,28 @@ func CanonicalArgsHash(rawArgs json.RawMessage) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// SignedConfirmationTicket mints and verifies Ed25519-signed confirmation tickets
-// bound to (subject, toolName, canonicalArgsHash, expiry).
+// SignedConfirmationTicket verifies ES384 or ML-DSA-65 signed confirmation tickets
+// resolved via KeyProvider (supporting kid + key rotation).
 type SignedConfirmationTicket struct {
-	PublicKey ed25519.PublicKey
-	Now       func() time.Time
+	KeyProvider KeyProvider
+	Now         func() time.Time
 }
 
-// MintConfirmationTicket signs a short-lived confirmation ticket (typically called by
-// the MCP host UI, approval service, or OAuth step-up endpoint after user approval).
-func MintConfirmationTicket(priv ed25519.PrivateKey, subject, toolName string, rawArgs json.RawMessage, ttl time.Duration) (string, error) {
+// MintConfirmationTicket signs a short-lived confirmation ticket using the active key
+// from keys (ES384 default or ML-DSA-65 PQC opt-in).
+func MintConfirmationTicket(keys *RotatingKeyManager, subject, toolName string, rawArgs json.RawMessage, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
+	k := keys.Current()
+	if k == nil {
+		return "", errors.New("no active confirmation signing key")
+	}
 	hash, err := CanonicalArgsHash(rawArgs)
+	if err != nil {
+		return "", err
+	}
+	hdrBytes, err := json.Marshal(jwtHeader{Alg: k.Alg, Typ: "JWT", Kid: k.KID})
 	if err != nil {
 		return "", err
 	}
@@ -97,30 +100,48 @@ func MintConfirmationTicket(priv ed25519.PrivateKey, subject, toolName string, r
 	if err != nil {
 		return "", err
 	}
-	encPayload := base64.RawURLEncoding.EncodeToString(payload)
-	sig := ed25519.Sign(priv, []byte(encPayload))
-	return encPayload + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	sig, err := k.Sign([]byte(signingInput))
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-// VerifyConfirmation validates the Ed25519 signature, expiration, subject match,
-// tool name match, and exact arguments digest.
-func (v *SignedConfirmationTicket) VerifyConfirmation(_ context.Context, req ConfirmationRequest) error {
+// VerifyConfirmation validates the kid/alg, signature, expiration, subject, tool name, and arguments digest.
+func (v *SignedConfirmationTicket) VerifyConfirmation(ctx context.Context, req ConfirmationRequest) error {
 	if req.ConfirmationToken == "" {
 		return ErrConfirmationRequired
 	}
 	parts := strings.Split(req.ConfirmationToken, ".")
-	if len(parts) != 2 {
+	if len(parts) != 3 {
 		return fmt.Errorf("%w: malformed ticket", ErrConfirmationInvalid)
 	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return fmt.Errorf("%w: bad header encoding", ErrConfirmationInvalid)
+	}
+	var hdr jwtHeader
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Kid == "" {
+		return fmt.Errorf("%w: bad header", ErrConfirmationInvalid)
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		return fmt.Errorf("%w: bad payload encoding", ErrConfirmationInvalid)
 	}
-	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return fmt.Errorf("%w: bad signature encoding", ErrConfirmationInvalid)
 	}
-	if !ed25519.Verify(v.PublicKey, []byte(parts[0]), sigBytes) {
+	if v.KeyProvider == nil {
+		return fmt.Errorf("%w: missing key provider", ErrConfirmationInvalid)
+	}
+	pk, err := v.KeyProvider.ResolveKey(ctx, hdr.Kid)
+	if err != nil || pk.Alg != hdr.Alg {
+		return fmt.Errorf("%w: unknown or mismatched key %q", ErrConfirmationInvalid, hdr.Kid)
+	}
+	signingInput := parts[0] + "." + parts[1]
+	if !pk.Verify([]byte(signingInput), sigBytes) {
 		return fmt.Errorf("%w: invalid signature", ErrConfirmationInvalid)
 	}
 

@@ -49,8 +49,10 @@ type OperationSpec struct {
 }
 
 type HTTPSpec struct {
-	Method string `yaml:"method"`
-	Path   string `yaml:"path"`
+	Method  string            `yaml:"method"`
+	Path    string            `yaml:"path"`
+	Query   []string          `yaml:"query,omitempty"`
+	Headers map[string]string `yaml:"headers,omitempty"`
 }
 
 type MCPSpec struct {
@@ -77,13 +79,16 @@ type CapabilitiesStepSpec struct {
 // OutputFieldSpec supports ergonomic YAML forms:
 //  1. Scalar shorthand:         customer_name: "steps.customer.customer.display_name" (or type name for handler: custom, e.g. "int64", "string[]")
 //  2. Conditional expression:   customer_email: { expr: "steps.customer.customer.email", when: "auth.has_scope('pii:read')" }
-//  3. Named View projection:    order: { view: OrderSummary, from: "steps.order.order" } (from omitted for handler: custom)
+//  3. Named View projection:    order: { view: OrderSummary, from: "steps.order.order" }
+//  4. Repeated View projection: orders: { view: OrderSummary, from: "steps.list.orders", max_items: 20 }
 type OutputFieldSpec struct {
-	Expr string `yaml:"expr,omitempty"`
-	Type string `yaml:"type,omitempty"`
-	When string `yaml:"when,omitempty"`
-	View string `yaml:"view,omitempty"`
-	From string `yaml:"from,omitempty"`
+	Expr     string `yaml:"expr,omitempty"`
+	Type     string `yaml:"type,omitempty"`
+	When     string `yaml:"when,omitempty"`
+	View     string `yaml:"view,omitempty"`
+	From     string `yaml:"from,omitempty"`
+	List     bool   `yaml:"list,omitempty"`
+	MaxItems int    `yaml:"max_items,omitempty"`
 }
 
 func (o *OutputFieldSpec) UnmarshalYAML(value *yaml.Node) error {

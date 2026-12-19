@@ -12,8 +12,9 @@ import (
 	"connectrpc.com/connect"
 	commercev1 "github.com/xiangma9712/facet/gen/proto/examples/commerce/v1"
 	commercev1connect "github.com/xiangma9712/facet/gen/proto/examples/commerce/v1/commercev1connect"
+	authzv1 "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
+	authzv1connect "github.com/xiangma9712/facet/gen/proto/facet/authz/v1/authzv1connect"
 	"github.com/xiangma9712/facet/pkg/auth"
-	"github.com/xiangma9712/facet/pkg/authz"
 	"github.com/xiangma9712/facet/pkg/runtime"
 	"golang.org/x/sync/errgroup"
 )
@@ -23,12 +24,12 @@ func ScopeCeiling() []string {
 	return []string{"orders:read", "orders:cancel", "customers:read", "shipping:read", "pii:read"}
 }
 
-// Clients holds typed Connect clients for the Core services invoked by this surface.
+// Clients holds typed gRPC/Connect clients for the Core services invoked by this surface.
 type Clients struct {
-	CustomerService commercev1connect.CustomerServiceClient
-	OrderService    commercev1connect.OrderServiceClient
-	ShippingService commercev1connect.ShippingServiceClient
-	Authorizer      authz.Authorizer
+	CustomerService   commercev1connect.CustomerServiceClient
+	OrderService      commercev1connect.OrderServiceClient
+	ShippingService   commercev1connect.ShippingServiceClient
+	CapabilityService authzv1connect.CapabilityServiceClient
 }
 
 // CustomHandlers is the Escape Hatch interface implemented by application Go code
@@ -72,6 +73,52 @@ func ProjectOrderSummary(src *commercev1.Order) OrderSummary {
 		Status:     src.GetStatus(),
 		TotalCents: src.GetTotalAmount().GetCents(),
 	}
+}
+
+// ProjectOrderSummaryList projects a slice of Core Order messages with optional maxItems capping.
+func ProjectOrderSummaryList(items []*commercev1.Order, maxItems int) []OrderSummary {
+	n := len(items)
+	if maxItems > 0 && n > maxItems {
+		n = maxItems
+	}
+	out := make([]OrderSummary, n)
+	for i := 0; i < n; i++ {
+		out[i] = ProjectOrderSummary(items[i])
+	}
+	return out
+}
+
+type ListOrdersInput struct {
+	Cursor string `json:"cursor"`
+	Limit  int64  `json:"limit"`
+	Status string `json:"status"`
+}
+
+type ListOrdersOutput struct {
+	NextCursor string         `json:"next_cursor"`
+	Orders     []OrderSummary `json:"orders"`
+}
+
+// ListOrders executes the compiled DAG for operation "list_orders".
+func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOutput, error) {
+	var stepList *commercev1.ListOrdersResponse
+
+	// Wave 0
+	req := &commercev1.ListOrdersRequest{
+		Cursor: in.Cursor,
+		Limit:  int32(in.Limit),
+		Status: in.Status,
+	}
+	resp, err := b.Clients.OrderService.ListOrders(ctx, connect.NewRequest(req))
+	if err != nil {
+		return ListOrdersOutput{}, err
+	}
+	stepList = resp.Msg
+
+	var out ListOrdersOutput
+	out.NextCursor = stepList.GetNextCursor()
+	out.Orders = ProjectOrderSummaryList(stepList.GetOrders(), 0)
+	return out, nil
 }
 
 type GetOrderPageInput struct {
@@ -141,11 +188,14 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 			return nil
 		})
 		g.Go(func() error {
-			caps, err := authz.EvaluateCapabilities(waveCtx, b.Clients.Authorizer, ("order:" + stepOrder.GetOrder().GetId()), []string{"orders:cancel", "orders:admin_delete"})
+			capResp, err := b.Clients.CapabilityService.EvaluateCapabilities(waveCtx, connect.NewRequest(&authzv1.EvaluateCapabilitiesRequest{
+				Resource: ("order:" + stepOrder.GetOrder().GetId()),
+				Actions:  []string{"orders:cancel", "orders:admin_delete"},
+			}))
 			if err != nil {
 				return err
 			}
-			stepCaps = caps
+			stepCaps = capResp.Msg.GetAllowed()
 			return nil
 		})
 		if err := g.Wait(); err != nil {
@@ -249,10 +299,37 @@ func (b *BFF) GetMe(ctx context.Context, in GetMeInput) (GetMeOutput, error) {
 	return b.Custom.GetMe(ctx, b.Clients, in)
 }
 
-// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange and ChallengeError handling.
+// RegisterHTTP mounts all compiled HTTP routes with automatic Request-ID, Token Exchange, Query/Header binding, and sanitized errors.
 func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/orders", func(w http.ResponseWriter, r *http.Request) {
+		ctx, _ := runtime.EnsureRequestID(w, r)
+		var err error
+		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if err != nil {
+			runtime.WriteAuthError(w, err)
+			return
+		}
+		var in ListOrdersInput
+		if v := r.URL.Query().Get("cursor"); v != "" {
+			in.Cursor = v
+		}
+		if r.URL.Query().Has("limit") {
+			in.Limit = runtime.QueryInt64(r, "limit")
+		}
+		if v := r.URL.Query().Get("status"); v != "" {
+			in.Status = v
+		}
+		out, err := b.ListOrders(ctx, in)
+		if err != nil {
+			runtime.WriteError(w, ctx, err)
+			return
+		}
+		runtime.WriteJSON(w, http.StatusOK, out)
+	})
 	mux.HandleFunc("GET /api/orders/{order_id}", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		ctx, _ := runtime.EnsureRequestID(w, r)
+		var err error
+		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -263,13 +340,15 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		}
 		out, err := b.GetOrderPage(ctx, in)
 		if err != nil {
-			runtime.WriteError(w, err)
+			runtime.WriteError(w, ctx, err)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST /api/orders/{order_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		ctx, _ := runtime.EnsureRequestID(w, r)
+		var err error
+		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -283,13 +362,15 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		}
 		out, err := b.CancelOrder(ctx, in)
 		if err != nil {
-			runtime.WriteError(w, err)
+			runtime.WriteError(w, ctx, err)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST /api/orders/bulk-cancel", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		ctx, _ := runtime.EnsureRequestID(w, r)
+		var err error
+		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -300,23 +381,25 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		}
 		out, err := b.BulkCancelOrders(ctx, in)
 		if err != nil {
-			runtime.WriteError(w, err)
+			runtime.WriteError(w, ctx, err)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx, _ := runtime.EnsureRequestID(w, r)
 		var in GetStatusInput
 		out, err := b.GetStatus(ctx, in)
 		if err != nil {
-			runtime.WriteError(w, err)
+			runtime.WriteError(w, ctx, err)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _, err := runtime.ExchangeOptionalRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		ctx, _ := runtime.EnsureRequestID(w, r)
+		var err error
+		ctx, _, err = runtime.ExchangeOptionalRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
 			runtime.WriteAuthError(w, err)
 			return
@@ -324,7 +407,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		var in GetMeInput
 		out, err := b.GetMe(ctx, in)
 		if err != nil {
-			runtime.WriteError(w, err)
+			runtime.WriteError(w, ctx, err)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, out)

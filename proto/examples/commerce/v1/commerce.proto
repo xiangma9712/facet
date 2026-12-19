@@ -47,6 +47,17 @@ message GetOrderResponse {
   Order order = 1;
 }
 
+message ListOrdersRequest {
+  string status = 1;
+  int32 limit = 2;
+  string cursor = 3;
+}
+
+message ListOrdersResponse {
+  repeated Order orders = 1;
+  string next_cursor = 2;
+}
+
 message CancelOrderRequest {
   string id = 1;
   string reason = 2;
@@ -82,6 +93,14 @@ message GetShippingStatusResponse {
 
 service OrderService {
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
+    option (facet.authz.v1.rule) = {
+      scope: "orders:read"
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: AI_AGENT_POLICY_ALLOW
+    };
+  }
+
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
     option (facet.authz.v1.rule) = {
       scope: "orders:read"
       resource_check: RESOURCE_CHECK_REQUIRED

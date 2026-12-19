@@ -1,7 +1,7 @@
 package auth
 
 import (
-	"crypto/ed25519"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// InternalTokenHeader is the HTTP/gRPC metadata header used to carry the exchanged internal token from BFF to Core.
+// InternalTokenHeader is the gRPC/HTTP metadata header carrying the short-lived exchanged token from BFF to Core.
 const InternalTokenHeader = "X-Facet-Internal-Token"
 
 var (
@@ -22,27 +22,30 @@ var (
 	ErrUntrustedIssuer = errors.New("untrusted token issuer")
 	ErrSurfaceMismatch = errors.New("token surface does not match issuer binding")
 	ErrScopeViolation  = errors.New("token contains scope outside issuer ceiling")
+	ErrDisallowedAlg   = errors.New("disallowed signing algorithm")
 )
 
 type jwtHeader struct {
-	Alg string `json:"alg"`
-	Typ string `json:"typ"`
+	Alg SigningAlgorithm `json:"alg"`
+	Typ string           `json:"typ"`
+	Kid string           `json:"kid"`
 }
 
-// LocalEd25519Exchanger signs short-lived internal tokens directly at the BFF edge
-// with zero extra network hops while enforcing surface pinning and scope attenuation.
-type LocalEd25519Exchanger struct {
+// LocalTokenExchanger signs short-lived internal tokens at the BFF edge using a
+// RotatingKeyManager (ES384 by default, or ML-DSA-65 PQC opt-in) with automatic kid headers,
+// surface pinning, and scope attenuation.
+type LocalTokenExchanger struct {
 	issuer       string
 	surface      Surface
 	audience     string
-	privateKey   ed25519.PrivateKey
+	keys         *RotatingKeyManager
 	ttl          time.Duration
 	scopeCeiling map[string]struct{}
 	now          func() time.Time
 }
 
-// NewLocalEd25519Exchanger creates a local Ed25519-backed TokenExchanger bound to one Surface and scope ceiling.
-func NewLocalEd25519Exchanger(issuer string, surface Surface, audience string, priv ed25519.PrivateKey, ttl time.Duration, scopeCeiling []string) *LocalEd25519Exchanger {
+// NewLocalTokenExchanger creates a BFF-edge TokenExchanger backed by a RotatingKeyManager.
+func NewLocalTokenExchanger(issuer string, surface Surface, audience string, keys *RotatingKeyManager, ttl time.Duration, scopeCeiling []string) *LocalTokenExchanger {
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
@@ -50,21 +53,26 @@ func NewLocalEd25519Exchanger(issuer string, surface Surface, audience string, p
 	for _, s := range scopeCeiling {
 		ceiling[s] = struct{}{}
 	}
-	return &LocalEd25519Exchanger{
+	return &LocalTokenExchanger{
 		issuer:       issuer,
 		surface:      surface,
 		audience:     audience,
-		privateKey:   priv,
+		keys:         keys,
 		ttl:          ttl,
 		scopeCeiling: ceiling,
 		now:          time.Now,
 	}
 }
 
-// Exchange attenuates scopes against the surface ceiling and mints a short-lived Ed25519 JWT.
-func (e *LocalEd25519Exchanger) Exchange(id *EdgeIdentity, opts ExchangeOptions) (string, *Principal, error) {
+// Exchange attenuates scopes against the surface ceiling and mints a short-lived JWS
+// signed with the active key (including its kid and alg).
+func (e *LocalTokenExchanger) Exchange(id *EdgeIdentity, opts ExchangeOptions) (string, *Principal, error) {
 	if id == nil || id.Subject == "" {
 		return "", nil, fmt.Errorf("%w: empty subject", ErrInvalidToken)
+	}
+	activeKey := e.keys.Current()
+	if activeKey == nil {
+		return "", nil, fmt.Errorf("%w: no active signing key", ErrInvalidToken)
 	}
 
 	attenuated := attenuateScopes(id.GrantedScopes, e.scopeCeiling, opts.RequestedScopes)
@@ -90,7 +98,11 @@ func (e *LocalEd25519Exchanger) Exchange(id *EdgeIdentity, opts ExchangeOptions)
 		ExpiresAt:  now.Add(e.ttl).Unix(),
 	}
 
-	hdrBytes, err := json.Marshal(jwtHeader{Alg: "EdDSA", Typ: "JWT"})
+	hdrBytes, err := json.Marshal(jwtHeader{
+		Alg: activeKey.Alg,
+		Typ: "JWT",
+		Kid: activeKey.KID,
+	})
 	if err != nil {
 		return "", nil, err
 	}
@@ -100,18 +112,23 @@ func (e *LocalEd25519Exchanger) Exchange(id *EdgeIdentity, opts ExchangeOptions)
 	}
 
 	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(payloadBytes)
-	sig := ed25519.Sign(e.privateKey, []byte(signingInput))
+	sig, err := activeKey.Sign([]byte(signingInput))
+	if err != nil {
+		return "", nil, fmt.Errorf("sign internal token: %w", err)
+	}
 	token := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 
 	return token, principal, nil
 }
 
-// TrustedIssuer binds an issuer's Ed25519 public key to a specific Surface and maximum scope ceiling.
-// Even if a single BFF signing key is compromised, it cannot mint tokens for another Surface or higher scopes.
+// TrustedIssuer binds an issuer's dynamic KeyProvider (e.g. RemoteJWKSProvider)
+// to a specific Surface, scope ceiling, and allowed signing algorithms.
 type TrustedIssuer struct {
-	PublicKey      ed25519.PublicKey
+	KeyProvider    KeyProvider
 	AllowedSurface Surface
 	ScopeCeiling   []string
+	// AllowedAlgs optionally restricts accepted JWS algorithms (defaults to [ES384, ML-DSA-65]).
+	AllowedAlgs []SigningAlgorithm
 }
 
 // Verifier verifies exchanged internal tokens at Core service boundaries.
@@ -136,8 +153,14 @@ func NewVerifier(audience string, issuers map[string]TrustedIssuer) *Verifier {
 	}
 }
 
-// Verify parses, validates signature/expiry/issuer-surface binding/scope ceiling, and returns the Principal.
+// Verify verifies token using context.Background().
 func (v *Verifier) Verify(token string) (*Principal, error) {
+	return v.VerifyContext(context.Background(), token)
+}
+
+// VerifyContext parses, resolves the signing key by kid (auto-refreshing remote JWKS on rotation),
+// verifies algorithm pinning, signature, expiry, issuer-surface binding, and scope ceiling.
+func (v *Verifier) VerifyContext(ctx context.Context, token string) (*Principal, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("%w: malformed compact token", ErrInvalidToken)
@@ -148,8 +171,14 @@ func (v *Verifier) Verify(token string) (*Principal, error) {
 		return nil, fmt.Errorf("%w: bad header encoding", ErrInvalidToken)
 	}
 	var hdr jwtHeader
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg != "EdDSA" {
-		return nil, fmt.Errorf("%w: unsupported algorithm %q", ErrInvalidToken, hdr.Alg)
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+		return nil, fmt.Errorf("%w: bad header json", ErrInvalidToken)
+	}
+	if hdr.Kid == "" {
+		return nil, fmt.Errorf("%w: missing kid header", ErrInvalidToken)
+	}
+	if hdr.Alg != AlgES384 && hdr.Alg != AlgMLDSA65 {
+		return nil, fmt.Errorf("%w: %q", ErrDisallowedAlg, hdr.Alg)
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -167,12 +196,24 @@ func (v *Verifier) Verify(token string) (*Principal, error) {
 	}
 
 	trusted, ok := v.issuers[p.Issuer]
-	if !ok {
+	if !ok || trusted.KeyProvider == nil {
 		return nil, fmt.Errorf("%w: %q", ErrUntrustedIssuer, p.Issuer)
 	}
 
+	if len(trusted.AllowedAlgs) > 0 && !slices.Contains(trusted.AllowedAlgs, hdr.Alg) {
+		return nil, fmt.Errorf("%w: %q not allowed for issuer %q", ErrDisallowedAlg, hdr.Alg, p.Issuer)
+	}
+
+	pubKey, err := trusted.KeyProvider.ResolveKey(ctx, hdr.Kid)
+	if err != nil {
+		return nil, fmt.Errorf("%w: resolve key %q: %v", ErrInvalidToken, hdr.Kid, err)
+	}
+	if pubKey.Alg != hdr.Alg {
+		return nil, fmt.Errorf("%w: header alg %q mismatches key alg %q", ErrDisallowedAlg, hdr.Alg, pubKey.Alg)
+	}
+
 	signingInput := parts[0] + "." + parts[1]
-	if !ed25519.Verify(trusted.PublicKey, []byte(signingInput), sigBytes) {
+	if !pubKey.Verify([]byte(signingInput), sigBytes) {
 		return nil, fmt.Errorf("%w: signature verification failed", ErrInvalidToken)
 	}
 

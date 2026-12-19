@@ -7,7 +7,7 @@ transport:
 
 auth:
   adapter: mcp_oauth2
-  exchange: local_ed25519
+  exchange: local_mldsa65
   scope_ceiling:
     - "orders:read"
     - "orders:cancel"
@@ -24,6 +24,24 @@ views:
       currency: total_amount.currency
 
 operations:
+  - name: list_orders
+    description: "List up to 2 recent orders for the user (capped to keep LLM context compact)."
+    mcp:
+      read_only: true
+    input:
+      status: string
+    steps:
+      - id: list
+        call: examples.commerce.v1.OrderService/ListOrders
+        with:
+          status: "input.status"
+    output:
+      orders:
+        view: OrderBrief
+        from: "steps.list.orders"
+        max_items: 2
+      next_cursor: "steps.list.next_cursor"
+
   - name: get_order_overview
     description: "Get a concise summary of an order including customer display name and shipping status."
     mcp:

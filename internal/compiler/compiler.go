@@ -223,19 +223,27 @@ func compileOperation(
 				}
 				cof.IsView = true
 				cof.ViewName = ofs.View
-				cof.GoType = cv.Name
-				cof.JSONType = "object"
+				if ofs.List {
+					cof.IsViewList = true
+					cof.GoType = "[]" + cv.Name
+					cof.JSONType = "array"
+					cof.JSONItemsType = "object"
+				} else {
+					cof.GoType = cv.Name
+					cof.JSONType = "object"
+				}
 			} else {
 				typeSpec := ofs.Type
 				if typeSpec == "" {
 					typeSpec = ofs.Expr
 				}
-				goType, jsonType, _, err := specValueTypes(typeSpec)
+				goType, jsonType, itemsType, err := specValueTypes(typeSpec)
 				if err != nil {
 					return nil, fmt.Errorf("output.%s: %w", outName, err)
 				}
 				cof.GoType = goType
 				cof.JSONType = jsonType
+				cof.JSONItemsType = itemsType
 			}
 			cop.Output = append(cop.Output, cof)
 		}
@@ -282,6 +290,7 @@ func compileOperation(
 			cs.ServiceRef = svcRef
 			cs.AuthzRule = rule
 			cs.With = make(map[string]*CompiledExpr, len(st.With))
+			cs.WithFields = make(map[string]protoreflect.FieldDescriptor, len(st.With))
 			svcMap[svcRef.FullName] = svcRef
 		}
 		cop.Steps[st.ID] = cs
@@ -322,6 +331,7 @@ func compileOperation(
 					return nil, fmt.Errorf("step %q with.%s: %w", st.ID, fieldName, err)
 				}
 				cs.With[fieldName] = ce
+				cs.WithFields[fieldName] = fd
 				collectStepDeps(ce.AST, depSet)
 			}
 		}
@@ -367,16 +377,29 @@ func compileOperation(
 			if ofs.From == "" {
 				return nil, fmt.Errorf("output.%s: view %q requires 'from' expression", outName, ofs.View)
 			}
-			expectedMsg := cel.ObjectType(string(cv.SourceMessage.FullName()))
-			fromCE, err := compileCELExpr(env, ofs.From, expectedMsg)
+			fromCE, err := compileCELExpr(env, ofs.From, nil)
 			if err != nil {
 				return nil, fmt.Errorf("output.%s.from: %w", outName, err)
 			}
+			singleMsg := cel.ObjectType(string(cv.SourceMessage.FullName()))
+			listMsg := cel.ListType(singleMsg)
 			cof.IsView = true
 			cof.ViewName = ofs.View
 			cof.FromExpr = fromCE
-			cof.GoType = cv.Name
-			cof.JSONType = "object"
+			cof.MaxItems = ofs.MaxItems
+			switch {
+			case fromCE.OutputType.IsExactType(singleMsg):
+				cof.GoType = cv.Name
+				cof.JSONType = "object"
+			case fromCE.OutputType.IsExactType(listMsg):
+				cof.IsViewList = true
+				cof.GoType = "[]" + cv.Name
+				cof.JSONType = "array"
+				cof.JSONItemsType = "object"
+			default:
+				return nil, fmt.Errorf("output.%s.from: cel type mismatch for %q: got %s, expected %s or %s",
+					outName, ofs.From, fromCE.OutputType.String(), singleMsg.String(), listMsg.String())
+			}
 		} else {
 			if ofs.Expr == "" {
 				return nil, fmt.Errorf("output.%s: must specify either expr or view+from", outName)

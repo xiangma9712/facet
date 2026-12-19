@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 
 	"connectrpc.com/connect"
@@ -42,6 +43,24 @@ func NewDemoStore() *Store {
 				InternalMarginBps: 1900,
 				CreatedAt:         "2026-12-18T11:30:00Z",
 			},
+			"ord_3": {
+				Id:                "ord_3",
+				TenantId:          "tenant_acme",
+				CustomerId:        "cust_1",
+				Status:            "CONFIRMED",
+				TotalAmount:       &commercev1.Money{Cents: 8800, Currency: "USD"},
+				InternalMarginBps: 2100,
+				CreatedAt:         "2026-12-18T12:00:00Z",
+			},
+			"ord_4": {
+				Id:                "ord_4",
+				TenantId:          "tenant_acme",
+				CustomerId:        "cust_1",
+				Status:            "SHIPPED",
+				TotalAmount:       &commercev1.Money{Cents: 4200, Currency: "USD"},
+				InternalMarginBps: 1750,
+				CreatedAt:         "2026-12-18T13:00:00Z",
+			},
 		},
 		customers: map[string]*commercev1.Customer{
 			"cust_1": {
@@ -70,12 +89,14 @@ func NewDemoStore() *Store {
 			},
 		},
 		owners: map[string]string{
-			"order:ord_1":    "user:alice",
+			"order:ord_1":     "user:alice",
+			"order:ord_3":     "user:alice",
+			"order:ord_4":     "user:alice",
 			"customer:cust_1": "user:alice",
-			"shipping:ord_1": "user:alice",
-			"order:ord_2":    "user:bob",
+			"shipping:ord_1":  "user:alice",
+			"order:ord_2":     "user:bob",
 			"customer:cust_2": "user:bob",
-			"shipping:ord_2": "user:bob",
+			"shipping:ord_2":  "user:bob",
 		},
 	}
 }
@@ -83,6 +104,9 @@ func NewDemoStore() *Store {
 // Authorizer enforces resource ownership & action rules inside Core.
 func (s *Store) Authorizer() authz.Authorizer {
 	return authz.AuthorizerFunc(func(_ context.Context, p *auth.Principal, resource string, action string) (bool, error) {
+		if resource == "tenant:"+p.TenantID && action == "orders:read" {
+			return true, nil
+		}
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		owner, ok := s.owners[resource]
@@ -122,6 +146,56 @@ func (s *Service) GetOrder(ctx context.Context, req *connect.Request[commercev1.
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("order %q not found", id))
 	}
 	return connect.NewResponse(&commercev1.GetOrderResponse{Order: ord}), nil
+}
+
+func (s *Service) ListOrders(ctx context.Context, req *connect.Request[commercev1.ListOrdersRequest]) (*connect.Response[commercev1.ListOrdersResponse], error) {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("missing principal"))
+	}
+	if err := authz.Require(ctx, "tenant:"+p.TenantID, "orders:read"); err != nil {
+		return nil, err
+	}
+
+	s.Store.mu.RLock()
+	ids := make([]string, 0, len(s.Store.orders))
+	for id := range s.Store.orders {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	statusFilter := req.Msg.GetStatus()
+	cursor := req.Msg.GetCursor()
+	limit := int(req.Msg.GetLimit())
+	if limit <= 0 {
+		limit = 50
+	}
+
+	var matched []*commercev1.Order
+	for _, id := range ids {
+		if cursor != "" && id <= cursor {
+			continue
+		}
+		if s.Store.owners["order:"+id] != p.Subject {
+			continue
+		}
+		ord := s.Store.orders[id]
+		if statusFilter != "" && ord.Status != statusFilter {
+			continue
+		}
+		matched = append(matched, ord)
+	}
+	s.Store.mu.RUnlock()
+
+	var nextCursor string
+	if len(matched) > limit {
+		nextCursor = matched[limit-1].Id
+		matched = matched[:limit]
+	}
+	return connect.NewResponse(&commercev1.ListOrdersResponse{
+		Orders:     matched,
+		NextCursor: nextCursor,
+	}), nil
 }
 
 func (s *Service) CancelOrder(ctx context.Context, req *connect.Request[commercev1.CancelOrderRequest]) (*connect.Response[commercev1.CancelOrderResponse], error) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	authzv1 "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
@@ -63,36 +64,96 @@ func (m MapRuleResolver) Resolve(procedure string) (*authzv1.AuthzRule, bool) {
 	return r, ok && r != nil
 }
 
-// NewCoreInterceptor enforces Facet's Core security contract on every ConnectRPC invocation:
+type coreConfig struct {
+	auditSink AuditSink
+}
+
+// CoreOption configures NewCoreInterceptor.
+type CoreOption func(*coreConfig)
+
+// WithAuditSink attaches a cross-surface AuditSink to record every Core RPC decision.
+func WithAuditSink(sink AuditSink) CoreOption {
+	return func(c *coreConfig) {
+		c.auditSink = sink
+	}
+}
+
+// NewCoreInterceptor enforces Facet's Core security contract on every gRPC/Connect invocation:
 //  1. Default-Deny: procedures without an explicit (facet.authz.v1.rule) are rejected.
-//  2. Unified Token Verification: verifies X-Facet-Internal-Token via Verifier.
+//  2. Unified Token Verification: verifies X-Facet-Internal-Token via Verifier (with remote JWKS support).
 //  3. Surface allow-list & Scope check: verifies token scopes and surface binding.
 //  4. AI Agent Policy: enforces DENY or REQUIRE_CONFIRMATION for delegated AI agents.
 //  5. Context Witness Guard: rejects responses if RESOURCE_CHECK_REQUIRED handlers forget authz.Require.
-func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver RuleResolver) connect.UnaryInterceptorFunc {
+//  6. Uniform Audit Emission: records AuditEvent with subject, actor, surface, tenant, jti, and decision.
+func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver RuleResolver, opts ...CoreOption) connect.UnaryInterceptorFunc {
 	if resolver == nil {
 		resolver = NewProtoRuleResolver()
 	}
+	var cfg coreConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			start := time.Now()
 			procedure := req.Spec().Procedure
+			reqID := req.Header().Get("X-Request-Id")
+
+			var principal *auth.Principal
+			record := func(err error) {
+				if cfg.auditSink == nil {
+					return
+				}
+				evt := AuditEvent{
+					Timestamp: start.UTC(),
+					RequestID: reqID,
+					Procedure: procedure,
+					Allowed:   err == nil,
+					Duration:  time.Since(start),
+				}
+				if principal != nil {
+					evt.Surface = principal.Surface
+					evt.Subject = principal.Subject
+					evt.TenantID = principal.TenantID
+					evt.TokenID = principal.TokenID
+					if principal.Actor != nil {
+						evt.ActorID = principal.Actor.ID
+						evt.ActorKind = principal.Actor.Kind
+					}
+				}
+				if err != nil {
+					evt.ErrorCode = connect.CodeOf(err).String()
+				}
+				cfg.auditSink.Record(ctx, evt)
+			}
+
 			rule, ok := resolver.Resolve(procedure)
 			if !ok {
-				return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("default-deny: no facet.authz.v1.rule declared for %s", procedure))
+				err := connect.NewError(connect.CodePermissionDenied, fmt.Errorf("default-deny: no facet.authz.v1.rule declared for %s", procedure))
+				record(err)
+				return nil, err
 			}
 
 			if rule.GetPublic() {
-				return next(ctx, req)
+				resp, err := next(ctx, req)
+				record(err)
+				return resp, err
 			}
 
 			rawToken := req.Header().Get(auth.InternalTokenHeader)
 			if rawToken == "" {
-				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing internal token header"))
+				err := connect.NewError(connect.CodeUnauthenticated, errors.New("missing internal token header"))
+				record(err)
+				return nil, err
 			}
 
-			principal, err := verifier.Verify(rawToken)
+			var err error
+			principal, err = verifier.VerifyContext(ctx, rawToken)
 			if err != nil {
-				return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("internal token verification failed: %w", err))
+				cErr := connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("internal token verification failed: %w", err))
+				record(cErr)
+				return nil, cErr
 			}
 
 			if len(rule.GetAllowedSurfaces()) > 0 {
@@ -104,21 +165,29 @@ func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver
 					}
 				}
 				if !allowed {
-					return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("surface %q is not allowed to call %s", principal.Surface, procedure))
+					cErr := connect.NewError(connect.CodePermissionDenied, fmt.Errorf("surface %q is not allowed to call %s", principal.Surface, procedure))
+					record(cErr)
+					return nil, cErr
 				}
 			}
 
 			if scope := rule.GetScope(); scope != "" && !principal.HasScope(scope) {
-				return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("token missing required scope %q for %s", scope, procedure))
+				cErr := connect.NewError(connect.CodePermissionDenied, fmt.Errorf("token missing required scope %q for %s", scope, procedure))
+				record(cErr)
+				return nil, cErr
 			}
 
 			if principal.IsAIAgent() {
 				switch rule.GetAiAgentPolicy() {
 				case authzv1.AIAgentPolicy_AI_AGENT_POLICY_DENY:
-					return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("AI agents are denied from calling %s", procedure))
+					cErr := connect.NewError(connect.CodePermissionDenied, fmt.Errorf("AI agents are denied from calling %s", procedure))
+					record(cErr)
+					return nil, cErr
 				case authzv1.AIAgentPolicy_AI_AGENT_POLICY_REQUIRE_CONFIRMATION:
 					if !principal.HasAssurance(auth.AssuranceUserConfirmed) {
-						return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("AI agent call to %s requires explicit user confirmation", procedure))
+						cErr := connect.NewError(connect.CodePermissionDenied, fmt.Errorf("AI agent call to %s requires explicit user confirmation", procedure))
+						record(cErr)
+						return nil, cErr
 					}
 				}
 			}
@@ -132,13 +201,17 @@ func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver
 
 			resp, err := next(ctx, req)
 			if err != nil {
+				record(err)
 				return nil, err
 			}
 
 			if needsWitness && !WasChecked(ctx) {
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("authz witness violation: %s returned without calling authz.Require", procedure))
+				cErr := connect.NewError(connect.CodeInternal, fmt.Errorf("authz witness violation: %s returned without calling authz.Require", procedure))
+				record(cErr)
+				return nil, cErr
 			}
 
+			record(nil)
 			return resp, nil
 		}
 	}
@@ -161,7 +234,6 @@ func protoSurfaceToAuth(s authzv1.Surface) auth.Surface {
 	}
 }
 
-// Helper for checking scope containment in generated code/tests.
 func HasAllScopes(have []string, need ...string) bool {
 	for _, n := range need {
 		if !slices.Contains(have, n) {

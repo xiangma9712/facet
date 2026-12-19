@@ -30,15 +30,19 @@ func TestCompileValidSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile web: %v", err)
 	}
-	if len(webCompiled.Operations) != 5 {
-		t.Fatalf("expected 5 operations, got %d", len(webCompiled.Operations))
+	if len(webCompiled.Operations) != 6 {
+		t.Fatalf("expected 6 operations, got %d", len(webCompiled.Operations))
 	}
 	if !webCompiled.HasCustom {
 		t.Fatalf("expected web surface to report HasCustom == true")
 	}
-	// get_order_page should partition into 2 parallel waves:
+	// list_orders (index 0) should project repeated OrderSummary view.
+	if !webCompiled.Operations[0].Output[1].IsViewList {
+		t.Fatalf("expected list_orders output 'orders' to be IsViewList == true")
+	}
+	// get_order_page (index 1) should partition into 2 parallel waves:
 	// Wave 0: [order, shipping], Wave 1: [customer, caps]
-	waves := webCompiled.Operations[0].Waves
+	waves := webCompiled.Operations[1].Waves
 	if len(waves) != 2 {
 		t.Fatalf("expected 2 DAG waves, got %d", len(waves))
 	}

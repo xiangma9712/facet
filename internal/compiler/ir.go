@@ -84,7 +84,8 @@ type CompiledStep struct {
 	ServiceRef *CompiledServiceRef
 	Method     protoreflect.MethodDescriptor
 	AuthzRule  *authzv1.AuthzRule
-	With       map[string]*CompiledExpr // proto request field name -> type-checked CEL AST
+	With       map[string]*CompiledExpr             // proto request field name -> type-checked CEL AST
+	WithFields map[string]protoreflect.FieldDescriptor // proto request field descriptors for exact Go casts
 
 	// Capabilities fields
 	CapResource *CompiledExpr
@@ -92,15 +93,18 @@ type CompiledStep struct {
 }
 
 type CompiledOutputField struct {
-	Name       string
-	GoType     string
-	JSONType   string
-	IsView     bool
-	ViewName   string
-	FromExpr   *CompiledExpr // populated when IsView == true and !IsCustom
-	ValueExpr  *CompiledExpr // populated when IsView == false and !IsCustom
-	WhenExpr   *CompiledExpr // optional boolean guard expression (e.g. auth.has_scope('pii:read'))
-	IsNullable bool          // true when guarded by WhenExpr (omitempty pointer)
+	Name          string
+	GoType        string
+	JSONType      string
+	JSONItemsType string
+	IsView        bool
+	IsViewList    bool
+	ViewName      string
+	MaxItems      int
+	FromExpr      *CompiledExpr // populated when IsView == true and !IsCustom
+	ValueExpr     *CompiledExpr // populated when IsView == false and !IsCustom
+	WhenExpr      *CompiledExpr // optional boolean guard expression (e.g. auth.has_scope('pii:read'))
+	IsNullable    bool          // true when guarded by WhenExpr (omitempty pointer)
 }
 
 type CompiledExpr struct {

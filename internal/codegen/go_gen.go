@@ -21,7 +21,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	usesErrors := cs.HasCustom
 	usesTime := false
 	usesErrgroup := false
-	usesAuthz := false
+	usesCapabilities := false
 	usesAuth := false
 	usesJSON := false
 	usesHTTP := false
@@ -44,7 +44,8 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 					usesConnect = true
 				}
 				if st.Kind == compiler.StepKindCapabilities {
-					usesAuthz = true
+					usesCapabilities = true
+					usesConnect = true
 				}
 			}
 		}
@@ -76,6 +77,10 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	for _, v := range cs.Views {
 		protoImports[v.GoPkgAlias] = v.GoImportPath
 	}
+	if usesCapabilities {
+		protoImports["authzv1"] = "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
+		connectImports["authzv1connect"] = "github.com/xiangma9712/facet/gen/proto/facet/authz/v1/authzv1connect"
+	}
 
 	// ScopeCeiling function (single source of truth for Token Exchange wiring).
 	fmt.Fprintf(&body, "// ScopeCeiling returns the compile-time enforced maximum scopes for the %q surface.\n", cs.Spec.Surface)
@@ -88,14 +93,14 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	}
 	body.WriteString("}\n}\n\n")
 
-	// Clients struct.
-	body.WriteString("// Clients holds typed Connect clients for the Core services invoked by this surface.\n")
+	// Clients struct (separate-process gRPC clients only; never holds direct Core DB/Policy deps!).
+	body.WriteString("// Clients holds typed gRPC/Connect clients for the Core services invoked by this surface.\n")
 	body.WriteString("type Clients struct {\n")
 	for _, svc := range cs.Services {
 		fmt.Fprintf(&body, "\t%s %s.%sClient\n", svc.ServiceName, svc.ConnectAlias, svc.ServiceName)
 	}
-	if usesAuthz {
-		body.WriteString("\tAuthorizer authz.Authorizer\n")
+	if usesCapabilities {
+		body.WriteString("\tCapabilityService authzv1connect.CapabilityServiceClient\n")
 	}
 	body.WriteString("}\n\n")
 
@@ -136,7 +141,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		body.WriteString("}\n\n")
 	}
 
-	// Emit Named Views + exported projection helpers (so custom handlers can reuse Views too!).
+	// Emit Named Views + exported single & slice projection helpers.
 	viewNames := make([]string, 0, len(cs.Views))
 	for name := range cs.Views {
 		viewNames = append(viewNames, name)
@@ -158,6 +163,11 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 			fmt.Fprintf(&body, "\t\t%s: src%s,\n", goExported(f.OutputName), getterChain(f.Path))
 		}
 		body.WriteString("\t}\n}\n\n")
+
+		fmt.Fprintf(&body, "// Project%sList projects a slice of Core %s messages with optional maxItems capping.\n", v.Name, v.SourceMessage.Name())
+		fmt.Fprintf(&body, "func Project%sList(items []*%s.%s, maxItems int) []%s {\n", v.Name, v.GoPkgAlias, v.SourceMessage.Name(), v.Name)
+		fmt.Fprintf(&body, "\tn := len(items)\n\tif maxItems > 0 && n > maxItems {\n\t\tn = maxItems\n\t}\n")
+		fmt.Fprintf(&body, "\tout := make([]%s, n)\n\tfor i := 0; i < n; i++ {\n\t\tout[i] = Project%s(items[i])\n\t}\n\treturn out\n}\n\n", v.Name, v.Name)
 	}
 
 	// Emit Operations.
@@ -246,7 +256,11 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 				if err != nil {
 					return nil, fmt.Errorf("op %q output %q from: %w", op.Spec.Name, out.Name, err)
 				}
-				rhs = fmt.Sprintf("Project%s(%s)", out.ViewName, fromGo)
+				if out.IsViewList {
+					rhs = fmt.Sprintf("Project%sList(%s, %d)", out.ViewName, fromGo, out.MaxItems)
+				} else {
+					rhs = fmt.Sprintf("Project%s(%s)", out.ViewName, fromGo)
+				}
 			} else {
 				rhs, err = celToGo(out.ValueExpr.AST.NativeRep().Expr(), out.GoType)
 				if err != nil {
@@ -303,9 +317,6 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	if usesAuth {
 		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/auth\"\n")
 	}
-	if usesAuthz {
-		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/authz\"\n")
-	}
 	if usesRuntime {
 		file.WriteString("\t\"github.com/xiangma9712/facet/pkg/runtime\"\n")
 	}
@@ -338,6 +349,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 
 	stepVar := "step" + goExported(st.ID)
 
+	// Capabilities step calls Core's gRPC facet.authz.v1.CapabilityService over the wire!
 	if st.Kind == compiler.StepKindCapabilities {
 		resGo, err := celToGo(st.CapResource.AST.NativeRep().Expr(), "string")
 		if err != nil {
@@ -347,15 +359,17 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 		for i, a := range st.CapActions {
 			actionsLit[i] = strconv.Quote(a)
 		}
-		fmt.Fprintf(buf, "%scaps, err := authz.EvaluateCapabilities(%s, b.Clients.Authorizer, %s, []string{%s})\n",
-			indent, ctxVar, resGo, strings.Join(actionsLit, ", "))
+		fmt.Fprintf(buf, "%scapResp, err := b.Clients.CapabilityService.EvaluateCapabilities(%s, connect.NewRequest(&authzv1.EvaluateCapabilitiesRequest{\n", indent, ctxVar)
+		fmt.Fprintf(buf, "%s\tResource: %s,\n", indent, resGo)
+		fmt.Fprintf(buf, "%s\tActions:  []string{%s},\n", indent, strings.Join(actionsLit, ", "))
+		fmt.Fprintf(buf, "%s}))\n", indent)
 		if st.Optional {
-			fmt.Fprintf(buf, "%sif err == nil {\n%s\t%s = caps\n%s}\n", indent, indent, stepVar, indent)
+			fmt.Fprintf(buf, "%sif err == nil && capResp != nil {\n%s\t%s = capResp.Msg.GetAllowed()\n%s}\n", indent, indent, stepVar, indent)
 		} else {
 			if inErrgroup {
-				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn err\n%s}\n%s%s = caps\n", indent, indent, indent, indent, stepVar)
+				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn err\n%s}\n%s%s = capResp.Msg.GetAllowed()\n", indent, indent, indent, indent, stepVar)
 			} else {
-				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn %sOutput{}, err\n%s}\n%s%s = caps\n", indent, indent, opPascal, indent, indent, stepVar)
+				fmt.Fprintf(buf, "%sif err != nil {\n%s\treturn %sOutput{}, err\n%s}\n%s%s = capResp.Msg.GetAllowed()\n", indent, indent, opPascal, indent, indent, stepVar)
 			}
 		}
 		return nil
@@ -369,6 +383,9 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 		exprGo, err := celToGo(ce.AST.NativeRep().Expr(), "")
 		if err != nil {
 			return err
+		}
+		if fd, ok := st.WithFields[fieldName]; ok {
+			exprGo = castToProtoFieldType(fd, exprGo)
 		}
 		fmt.Fprintf(buf, "%s\t%s: %s,\n", indent, protoCamel(fieldName), exprGo)
 	}
@@ -389,43 +406,85 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 	return nil
 }
 
+func castToProtoFieldType(fd protoreflect.FieldDescriptor, exprGo string) string {
+	switch fd.Kind() {
+	case protoreflect.Int32Kind, protoreflect.Sint32Kind:
+		return "int32(" + exprGo + ")"
+	case protoreflect.Uint32Kind:
+		return "uint32(" + exprGo + ")"
+	case protoreflect.FloatKind:
+		return "float32(" + exprGo + ")"
+	default:
+		return exprGo
+	}
+}
+
 func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
-	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange and ChallengeError handling.\n")
+	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Request-ID, Token Exchange, Query/Header binding, and sanitized errors.\n")
 	buf.WriteString("func (b *BFF) RegisterHTTP(mux *http.ServeMux) {\n")
 	for _, op := range cs.Operations {
 		opPascal := goExported(op.Spec.Name)
-		pattern := fmt.Sprintf("%s %s", strings.ToUpper(op.Spec.HTTP.Method), op.Spec.HTTP.Path)
+		method := strings.ToUpper(op.Spec.HTTP.Method)
+		pattern := fmt.Sprintf("%s %s", method, op.Spec.HTTP.Path)
 		pathParams := extractPathParams(op.Spec.HTTP.Path)
 
 		fmt.Fprintf(buf, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", pattern)
+		fmt.Fprintf(buf, "\t\tctx, _ := runtime.EnsureRequestID(w, r)\n")
 		switch op.AuthMode {
 		case "public":
-			fmt.Fprintf(buf, "\t\tctx := r.Context()\n")
+			// no edge auth
 		case "optional":
-			fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeOptionalRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
+			fmt.Fprintf(buf, "\t\tvar err error\n")
+			fmt.Fprintf(buf, "\t\tctx, _, err = runtime.ExchangeOptionalRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
 			fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteAuthError(w, err)\n\t\t\treturn\n\t\t}\n")
 		default:
-			fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
+			fmt.Fprintf(buf, "\t\tvar err error\n")
+			fmt.Fprintf(buf, "\t\tctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
 			fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteAuthError(w, err)\n\t\t\treturn\n\t\t}\n")
 		}
 		fmt.Fprintf(buf, "\t\tvar in %sInput\n", opPascal)
-		if strings.ToUpper(op.Spec.HTTP.Method) != httpMethodGet {
+		if method != httpMethodGet && method != httpMethodDelete {
 			fmt.Fprintf(buf, "\t\tif r.Body != nil {\n\t\t\t_ = json.NewDecoder(r.Body).Decode(&in)\n\t\t}\n")
 		}
 		for _, in := range op.Inputs {
+			fieldGo := goExported(in.Name)
+			// 1. Path parameter binding
 			if slices.Contains(pathParams, in.Name) && in.GoType == "string" {
-				fmt.Fprintf(buf, "\t\tif v := r.PathValue(%q); v != \"\" {\n\t\t\tin.%s = v\n\t\t}\n", in.Name, goExported(in.Name))
+				fmt.Fprintf(buf, "\t\tif v := r.PathValue(%q); v != \"\" {\n\t\t\tin.%s = v\n\t\t}\n", in.Name, fieldGo)
+				continue
+			}
+			// 2. Explicit HTTP header binding (e.g. Idempotency-Key)
+			if hdrName, ok := op.Spec.HTTP.Headers[in.Name]; ok && in.GoType == "string" {
+				fmt.Fprintf(buf, "\t\tif v := r.Header.Get(%q); v != \"\" {\n\t\t\tin.%s = v\n\t\t}\n", hdrName, fieldGo)
+				continue
+			}
+			// 3. Query parameter binding (explicit http.query OR automatic for GET/DELETE)
+			isQuery := slices.Contains(op.Spec.HTTP.Query, in.Name) || method == httpMethodGet || method == httpMethodDelete
+			if isQuery {
+				switch in.GoType {
+				case "string":
+					fmt.Fprintf(buf, "\t\tif v := r.URL.Query().Get(%q); v != \"\" {\n\t\t\tin.%s = v\n\t\t}\n", in.Name, fieldGo)
+				case "int64":
+					fmt.Fprintf(buf, "\t\tif r.URL.Query().Has(%q) {\n\t\t\tin.%s = runtime.QueryInt64(r, %q)\n\t\t}\n", in.Name, fieldGo, in.Name)
+				case "bool":
+					fmt.Fprintf(buf, "\t\tif r.URL.Query().Has(%q) {\n\t\t\tin.%s = runtime.QueryBool(r, %q)\n\t\t}\n", in.Name, fieldGo, in.Name)
+				case "float64":
+					fmt.Fprintf(buf, "\t\tif r.URL.Query().Has(%q) {\n\t\t\tin.%s = runtime.QueryFloat64(r, %q)\n\t\t}\n", in.Name, fieldGo, in.Name)
+				}
 			}
 		}
 		fmt.Fprintf(buf, "\t\tout, err := b.%s(ctx, in)\n", opPascal)
-		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteError(w, err)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteError(w, ctx, err)\n\t\t\treturn\n\t\t}\n")
 		fmt.Fprintf(buf, "\t\truntime.WriteJSON(w, http.StatusOK, out)\n")
 		fmt.Fprintf(buf, "\t})\n")
 	}
 	buf.WriteString("}\n\n")
 }
 
-const httpMethodGet = "GET"
+const (
+	httpMethodGet    = "GET"
+	httpMethodDelete = "DELETE"
+)
 
 func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 	buf.WriteString("// RegisterMCP registers all compiled operations as strongly-typed MCP tools.\n")

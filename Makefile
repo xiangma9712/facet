@@ -1,4 +1,4 @@
-.PHONY: proto gen validate test demo
+.PHONY: proto gen openapi validate breaking test demo
 
 proto:
 	buf lint
@@ -11,6 +11,13 @@ validate:
 gen:
 	go run ./cmd/facet gen -proto proto -spec examples/commerce/surfaces/web.surface.yaml -out examples/commerce/gen/webbff/bff_gen.go
 	go run ./cmd/facet gen -proto proto -spec examples/commerce/surfaces/mcp.surface.yaml -out examples/commerce/gen/mcpbff/bff_gen.go
+
+openapi:
+	go run ./cmd/facet openapi -proto proto -spec examples/commerce/surfaces/web.surface.yaml -out examples/commerce/gen/webbff/openapi.yaml
+
+breaking:
+	go run ./cmd/facet breaking -proto proto -against examples/commerce/surfaces/web.surface.yaml -spec examples/commerce/surfaces/web.surface.yaml
+	go run ./cmd/facet breaking -proto proto -against examples/commerce/surfaces/mcp.surface.yaml -spec examples/commerce/surfaces/mcp.surface.yaml
 
 test:
 	go test -race -v ./...

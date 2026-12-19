@@ -1,82 +1,50 @@
 # Facet Architecture & Design RFC
 
-Facet is a Go + Buf compiler and lightweight runtime that projects a single **Protobuf Core** (owning consistent business logic and authorization) into multiple **type-safe, authz-enforced BFF surfaces** — Web, Mobile, External API, Internal gRPC, and MCP (Model Context Protocol for AI Agents).
+Facet is a Go + Buf compiler and lightweight runtime that projects a single **Protobuf Core gRPC service** (owning consistent business logic and authorization) into multiple **separate-process, type-safe, authz-enforced BFF surfaces** — Web, Mobile, External API, Internal gRPC, and MCP (Model Context Protocol for AI Agents).
 
 ---
 
 ## 1. Core Design Principles
 
 1. **Core `.proto` stays pure**: Core protobuf files describe domain RPCs and minimal Core authorization contracts (`facet.authz.v1.rule`). They never accumulate Web UI routing, Mobile payload quirks, or MCP prompt hints.
-2. **Protocol transcoding is not enough**: Real BFFs differ in **granularity** (bundling multiple Core RPCs), **field visibility** (strict whitelisting and token/payload pruning for MCP & External APIs), **auth termination**, and **AI delegation policies**.
-3. **Compile-time safety over runtime surprises**: Surface Specs are statically compiled against the Core Protobuf `FileDescriptorSet` via `protocompile` + `cel-go`:
-   - Field typos and type mismatches fail at build time.
-   - Step dependency graphs (DAGs) are validated for cycles and partitioned into parallel `errgroup` waves at compile time.
-   - **Authz surface violations fail at compile time** (e.g., an MCP surface calling an RPC whose required scope exceeds `scope_ceiling`, or omitting `require_confirmation: true` for a `REQUIRE_CONFIRMATION` RPC).
-4. **Readable, reflection-free Go output**: Facet generates idiomatic Go code that plugs into standard `net/http` and `connectrpc.com/connect`, rather than hiding behavior inside a black-box proxy.
+2. **Process isolation between BFF and Core**: BFFs run as separate edge processes talking **native gRPC over HTTP/2 (`h2c` / TLS)** to Core. Even UI capability flags (`can_cancel`, `can_delete`) are evaluated via Core's `facet.authz.v1.CapabilityService` gRPC RPC rather than sharing DB/policy handles with BFFs.
+3. **Compile-time safety over runtime surprises**: Surface Specs are statically compiled against Core Protobuf descriptors via `protocompile` + `cel-go`:
+   - Field typos, type mismatches, and DAG cycles fail at build time.
+   - Repeated message projections (`repeated Order` → `[]OrderSummary`) and optional `max_items` caps are type-checked automatically.
+   - Authz surface violations (`scope_ceiling`, `AI_AGENT_POLICY`, `auth: public` calling authenticated Core RPCs) fail at compile time.
+   - `facet breaking` detects surface-level breaking changes across spec versions; `facet openapi` emits OpenAPI 3.1.0 for client SDKs.
+4. **Readable, reflection-free Go output**: Facet generates idiomatic Go code plugging into `net/http` and `connectrpc.com/connect`.
 
 ---
 
-## 2. Two-Layer Architecture
+## 2. Token Exchange, Cryptography & 3-Hour Automatic Key Rotation
 
-```text
-proto/examples/commerce/v1/commerce.proto        (Core Domain + facet.authz.v1.rule)
-        │
-        ├──(protocompile FileDescriptorSet)──▶ [ facet compiler + cel-go ]
-        │                                                ▲
-        │                                                │
-surfaces/web.surface.yaml  ──────────────────────────────┤
-surfaces/mcp.surface.yaml  ──────────────────────────────┘
-        │
-        ▼
-  Generated Go BFFs (zero-reflection errgroup DAGs + View projections + MCP/HTTP handlers)
-        │
-        │  X-Facet-Internal-Token (Ed25519 short-lived JWT, RFC 8693 `act` delegation)
-        ▼
-  Core Interceptor (Default-Deny + Scope + AI Agent Policy + Context Witness Guard)
-        │
-        ▼
-  Core Business Logic + Pluggable Authorizer (OpenFGA / SpiceDB / Cedar / Custom)
-```
+Every BFF terminates surface-specific authentication (`AuthAdapter` / `ChainAdapters`) and exchanges it for a **short-lived internal token** (`Principal`, default TTL 60s) sent over gRPC metadata (`X-Facet-Internal-Token`):
+
+- **Default Algorithm — ES384**: ECDSA over NIST P-384 with SHA-384 (RFC 7518 JWS).
+- **Post-Quantum Opt-In — ML-DSA-65**: NIST FIPS 204 lattice-based signatures (`auth.WithAlgorithm(auth.AlgMLDSA65)`), serialized in JWKS using JOSE `AKP` (`kty: "AKP"`).
+- **`kid` + 3-Hour Automatic Rotation**: Each BFF runs a `RotatingKeyManager` (`DefaultRotationInterval = 3h`, retaining the previous key for zero-downtime overlap) and exposes `/.well-known/jwks.json`.
+- **Core Verification**: Core's `Verifier` resolves keys dynamically via `RemoteJWKSProvider` (auto-refreshing on unknown `kid` with DoS cooldown) and enforces:
+  - Issuer → `AllowedSurface` pinning (an MCP key cannot mint a Web/Internal token)
+  - Issuer → `ScopeCeiling` enforcement (defense-in-depth alongside edge attenuation)
+  - Issuer → `AllowedAlgs` pinning (prevents algorithm downgrade/confusion)
 
 ---
 
-## 3. Token Exchange & Unified Principal
-
-Every BFF terminates its surface-specific authentication (Web session cookie, Mobile OAuth2/DPoP, External API Key, MCP OAuth 2.1) and exchanges it for a **unified short-lived internal token** (`Principal`):
-
-- `sub`: Resource subject (e.g., `user:u_123`).
-- `act`: Acting entity / delegation chain (RFC 8693 semantics — e.g., `agent:claude-desktop` acting on behalf of `user:u_123`).
-- `surface`: Pinned to the issuing BFF's signing key (`web`, `mobile`, `mcp`, `external`, `internal`). An `mcp` signing key can **never** mint a `web` or `internal` token.
-- `scopes`: **Attenuated** to `granted_scopes ∩ surface.scope_ceiling`.
-- `assurances`: Edge-verified guarantees such as `mfa` or `user_confirmed` (human-in-the-loop confirmation for destructive MCP tools).
-
----
-
-## 4. Core Authorization & Context Witness Guard
+## 3. Core Authorization, Context Witness Guard & Audit Trail
 
 Core evaluates every request as an intersection:
 
 $$\text{Allowed} = \text{TokenScope}(\text{scopes}, \text{action}) \;\land\; \text{ResourceAuthz}(\text{sub}, \text{tenant}, \text{action}, \text{resource}) \;\land\; \text{ActorPolicy}(\text{act}, \text{assurance})$$
 
-To eliminate the most dangerous class of backend bugs ("forgot to check ownership in a new RPC"), Facet enforces a **Context Witness Guard**:
-
-1. Every Core RPC declares `option (facet.authz.v1.rule)` with `resource_check: RESOURCE_CHECK_REQUIRED` (default-deny rejects undeclared RPCs).
-2. The Core Interceptor attaches a mutable witness to `ctx`.
-3. Calling `authz.Require(ctx, resource, action)` executes the pluggable `Authorizer` and marks the witness satisfied.
-4. If the handler returns without error while the witness is still unchecked, the interceptor **discards the response and returns an internal error**.
+- **Default-Deny**: Any Core RPC missing `(facet.authz.v1.rule)` is rejected.
+- **Context Witness Guard**: For RPCs with `RESOURCE_CHECK_REQUIRED`, the Core Interceptor injects a mutable witness into `ctx`. If the handler returns without calling `authz.Require(ctx, ...)`, the interceptor discards the response and returns `CodeInternal` (which BFFs sanitize to a safe message + `request_id`).
+- **Uniform Audit Trail**: `authz.WithAuditSink(...)` records every allow/deny decision with `Surface`, `Subject`, `ActorID`, `ActorKind`, `TenantID`, `TokenID`, `RequestID`, `Procedure`, and latency.
 
 ---
 
-## 5. Edge Auth Adapters & Cryptographic Confirmation
+## 4. Edge Auth, Cryptographic Confirmation & Escape Hatch
 
-- **`AuthAdapter` (`*http.Request`)**: Each surface plugs in its native authentication mechanism (Session Cookie, Mobile OIDC/DPoP, External API Key, MCP OAuth 2.1, or mTLS via `r.TLS`). Multiple schemes compose via `auth.ChainAdapters`.
-- **RFC 9728 Challenges**: Returning `*auth.ChallengeError` propagates `WWW-Authenticate` headers on HTTP `401`, enabling automatic OAuth 2.1 discovery for MCP clients.
-- **Cryptographic Confirmation (`ConfirmationVerifier`)**: Destructive MCP tools never trust agent self-assertion. `SignedConfirmationTicket` verifies an Ed25519-signed host/IdP ticket bound to `(subject, tool_name, sha256(canonical_args), exp)` before promoting `AssuranceUserConfirmed`.
-- **Per-Operation Auth Modes**: Operations support `auth: required | optional | public`. Compile-time checks prevent `public` operations from calling authenticated Core RPCs.
-
----
-
-## 6. Escape Hatch (`handler: custom`)
-
-When an operation requires imperative logic beyond declarative DAG steps (e.g., partial-failure batch processing), set `handler: custom` in the Surface Spec. Facet generates a typed `CustomHandlers` interface and wires it into `NewBFF(...)` so routing, schemas, auth adapters, token exchange, and error handling remain uniform while the body is written in plain Go.
-
+- **RFC 9728 Challenges**: Returning `*auth.ChallengeError` emits `WWW-Authenticate` headers on HTTP `401` for automatic MCP OAuth 2.1 discovery.
+- **Cryptographic Confirmation (`SignedConfirmationTicket`)**: Destructive MCP tools verify a host/IdP-signed ES384 or ML-DSA-65 ticket bound to `(subject, tool_name, sha256(canonical_args), exp)` before promoting `AssuranceUserConfirmed`. Missing confirmation returns structured recovery hints (`error_code: "confirmation_required"`).
+- **Escape Hatch (`handler: custom`)**: Operations needing imperative logic (e.g. partial-failure batch operations or `auth: public` / `auth: optional` endpoints) emit a typed `CustomHandlers` interface wired into `NewBFF(...)` while Facet continues managing routing, auth, Token Exchange, and OpenAPI generation.

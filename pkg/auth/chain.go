@@ -31,7 +31,7 @@ type chainAdapter struct {
 func ChainAdapters(adapters []AuthAdapter, opts ...ChainOption) AuthAdapter {
 	c := &chainAdapter{
 		adapters:    adapters,
-		fallbackErr: ErrUnauthenticated,
+		fallbackErr: ErrNoCredentials,
 	}
 	for _, opt := range opts {
 		opt(c)

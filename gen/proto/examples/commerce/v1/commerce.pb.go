@@ -408,6 +408,118 @@ func (x *GetOrderResponse) GetOrder() *Order {
 	return nil
 }
 
+type ListOrdersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	Cursor        string                 `protobuf:"bytes,3,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersRequest) Reset() {
+	*x = ListOrdersRequest{}
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersRequest) ProtoMessage() {}
+
+func (x *ListOrdersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersRequest.ProtoReflect.Descriptor instead.
+func (*ListOrdersRequest) Descriptor() ([]byte, []int) {
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ListOrdersRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListOrdersRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+type ListOrdersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Orders        []*Order               `protobuf:"bytes,1,rep,name=orders,proto3" json:"orders,omitempty"`
+	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersResponse) Reset() {
+	*x = ListOrdersResponse{}
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersResponse) ProtoMessage() {}
+
+func (x *ListOrdersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersResponse.ProtoReflect.Descriptor instead.
+func (*ListOrdersResponse) Descriptor() ([]byte, []int) {
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ListOrdersResponse) GetOrders() []*Order {
+	if x != nil {
+		return x.Orders
+	}
+	return nil
+}
+
+func (x *ListOrdersResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
 type CancelOrderRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -418,7 +530,7 @@ type CancelOrderRequest struct {
 
 func (x *CancelOrderRequest) Reset() {
 	*x = CancelOrderRequest{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[6]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -430,7 +542,7 @@ func (x *CancelOrderRequest) String() string {
 func (*CancelOrderRequest) ProtoMessage() {}
 
 func (x *CancelOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[6]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -443,7 +555,7 @@ func (x *CancelOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOrderRequest.ProtoReflect.Descriptor instead.
 func (*CancelOrderRequest) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{6}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CancelOrderRequest) GetId() string {
@@ -469,7 +581,7 @@ type CancelOrderResponse struct {
 
 func (x *CancelOrderResponse) Reset() {
 	*x = CancelOrderResponse{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[7]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -481,7 +593,7 @@ func (x *CancelOrderResponse) String() string {
 func (*CancelOrderResponse) ProtoMessage() {}
 
 func (x *CancelOrderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[7]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -494,7 +606,7 @@ func (x *CancelOrderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOrderResponse.ProtoReflect.Descriptor instead.
 func (*CancelOrderResponse) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{7}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CancelOrderResponse) GetOrder() *Order {
@@ -513,7 +625,7 @@ type DeleteOrderPermanentlyRequest struct {
 
 func (x *DeleteOrderPermanentlyRequest) Reset() {
 	*x = DeleteOrderPermanentlyRequest{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[8]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -525,7 +637,7 @@ func (x *DeleteOrderPermanentlyRequest) String() string {
 func (*DeleteOrderPermanentlyRequest) ProtoMessage() {}
 
 func (x *DeleteOrderPermanentlyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[8]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -538,7 +650,7 @@ func (x *DeleteOrderPermanentlyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteOrderPermanentlyRequest.ProtoReflect.Descriptor instead.
 func (*DeleteOrderPermanentlyRequest) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{8}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *DeleteOrderPermanentlyRequest) GetId() string {
@@ -557,7 +669,7 @@ type DeleteOrderPermanentlyResponse struct {
 
 func (x *DeleteOrderPermanentlyResponse) Reset() {
 	*x = DeleteOrderPermanentlyResponse{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[9]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -569,7 +681,7 @@ func (x *DeleteOrderPermanentlyResponse) String() string {
 func (*DeleteOrderPermanentlyResponse) ProtoMessage() {}
 
 func (x *DeleteOrderPermanentlyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[9]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -582,7 +694,7 @@ func (x *DeleteOrderPermanentlyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteOrderPermanentlyResponse.ProtoReflect.Descriptor instead.
 func (*DeleteOrderPermanentlyResponse) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{9}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *DeleteOrderPermanentlyResponse) GetDeleted() bool {
@@ -601,7 +713,7 @@ type GetCustomerRequest struct {
 
 func (x *GetCustomerRequest) Reset() {
 	*x = GetCustomerRequest{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[10]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -613,7 +725,7 @@ func (x *GetCustomerRequest) String() string {
 func (*GetCustomerRequest) ProtoMessage() {}
 
 func (x *GetCustomerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[10]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -626,7 +738,7 @@ func (x *GetCustomerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCustomerRequest.ProtoReflect.Descriptor instead.
 func (*GetCustomerRequest) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{10}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GetCustomerRequest) GetId() string {
@@ -645,7 +757,7 @@ type GetCustomerResponse struct {
 
 func (x *GetCustomerResponse) Reset() {
 	*x = GetCustomerResponse{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[11]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -657,7 +769,7 @@ func (x *GetCustomerResponse) String() string {
 func (*GetCustomerResponse) ProtoMessage() {}
 
 func (x *GetCustomerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[11]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -670,7 +782,7 @@ func (x *GetCustomerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCustomerResponse.ProtoReflect.Descriptor instead.
 func (*GetCustomerResponse) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{11}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *GetCustomerResponse) GetCustomer() *Customer {
@@ -689,7 +801,7 @@ type GetShippingStatusRequest struct {
 
 func (x *GetShippingStatusRequest) Reset() {
 	*x = GetShippingStatusRequest{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[12]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -701,7 +813,7 @@ func (x *GetShippingStatusRequest) String() string {
 func (*GetShippingStatusRequest) ProtoMessage() {}
 
 func (x *GetShippingStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[12]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -714,7 +826,7 @@ func (x *GetShippingStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetShippingStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetShippingStatusRequest) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{12}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GetShippingStatusRequest) GetOrderId() string {
@@ -733,7 +845,7 @@ type GetShippingStatusResponse struct {
 
 func (x *GetShippingStatusResponse) Reset() {
 	*x = GetShippingStatusResponse{}
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[13]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -745,7 +857,7 @@ func (x *GetShippingStatusResponse) String() string {
 func (*GetShippingStatusResponse) ProtoMessage() {}
 
 func (x *GetShippingStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[13]
+	mi := &file_examples_commerce_v1_commerce_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -758,7 +870,7 @@ func (x *GetShippingStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetShippingStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetShippingStatusResponse) Descriptor() ([]byte, []int) {
-	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{13}
+	return file_examples_commerce_v1_commerce_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetShippingStatusResponse) GetShipping() *ShippingStatus {
@@ -801,7 +913,15 @@ const file_examples_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x0fGetOrderRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
 	"\x10GetOrderResponse\x121\n" +
-	"\x05order\x18\x01 \x01(\v2\x1b.examples.commerce.v1.OrderR\x05order\"<\n" +
+	"\x05order\x18\x01 \x01(\v2\x1b.examples.commerce.v1.OrderR\x05order\"Y\n" +
+	"\x11ListOrdersRequest\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06cursor\x18\x03 \x01(\tR\x06cursor\"j\n" +
+	"\x12ListOrdersResponse\x123\n" +
+	"\x06orders\x18\x01 \x03(\v2\x1b.examples.commerce.v1.OrderR\x06orders\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\"<\n" +
 	"\x12CancelOrderRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"H\n" +
@@ -818,9 +938,12 @@ const file_examples_commerce_v1_commerce_proto_rawDesc = "" +
 	"\x18GetShippingStatusRequest\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\"]\n" +
 	"\x19GetShippingStatusResponse\x12@\n" +
-	"\bshipping\x18\x01 \x01(\v2$.examples.commerce.v1.ShippingStatusR\bshipping2\xa2\x03\n" +
+	"\bshipping\x18\x01 \x01(\v2$.examples.commerce.v1.ShippingStatusR\bshipping2\x9a\x04\n" +
 	"\fOrderService\x12p\n" +
 	"\bGetOrder\x12%.examples.commerce.v1.GetOrderRequest\x1a&.examples.commerce.v1.GetOrderResponse\"\x15\x8a\xb5\x18\x11\n" +
+	"\vorders:read\x10\x01\x18\x01\x12v\n" +
+	"\n" +
+	"ListOrders\x12'.examples.commerce.v1.ListOrdersRequest\x1a(.examples.commerce.v1.ListOrdersResponse\"\x15\x8a\xb5\x18\x11\n" +
 	"\vorders:read\x10\x01\x18\x01\x12{\n" +
 	"\vCancelOrder\x12(.examples.commerce.v1.CancelOrderRequest\x1a).examples.commerce.v1.CancelOrderResponse\"\x17\x8a\xb5\x18\x13\n" +
 	"\rorders:cancel\x10\x01\x18\x02\x12\xa2\x01\n" +
@@ -846,7 +969,7 @@ func file_examples_commerce_v1_commerce_proto_rawDescGZIP() []byte {
 	return file_examples_commerce_v1_commerce_proto_rawDescData
 }
 
-var file_examples_commerce_v1_commerce_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_examples_commerce_v1_commerce_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_examples_commerce_v1_commerce_proto_goTypes = []any{
 	(*Money)(nil),                          // 0: examples.commerce.v1.Money
 	(*Order)(nil),                          // 1: examples.commerce.v1.Order
@@ -854,36 +977,41 @@ var file_examples_commerce_v1_commerce_proto_goTypes = []any{
 	(*ShippingStatus)(nil),                 // 3: examples.commerce.v1.ShippingStatus
 	(*GetOrderRequest)(nil),                // 4: examples.commerce.v1.GetOrderRequest
 	(*GetOrderResponse)(nil),               // 5: examples.commerce.v1.GetOrderResponse
-	(*CancelOrderRequest)(nil),             // 6: examples.commerce.v1.CancelOrderRequest
-	(*CancelOrderResponse)(nil),            // 7: examples.commerce.v1.CancelOrderResponse
-	(*DeleteOrderPermanentlyRequest)(nil),  // 8: examples.commerce.v1.DeleteOrderPermanentlyRequest
-	(*DeleteOrderPermanentlyResponse)(nil), // 9: examples.commerce.v1.DeleteOrderPermanentlyResponse
-	(*GetCustomerRequest)(nil),             // 10: examples.commerce.v1.GetCustomerRequest
-	(*GetCustomerResponse)(nil),            // 11: examples.commerce.v1.GetCustomerResponse
-	(*GetShippingStatusRequest)(nil),       // 12: examples.commerce.v1.GetShippingStatusRequest
-	(*GetShippingStatusResponse)(nil),      // 13: examples.commerce.v1.GetShippingStatusResponse
+	(*ListOrdersRequest)(nil),              // 6: examples.commerce.v1.ListOrdersRequest
+	(*ListOrdersResponse)(nil),             // 7: examples.commerce.v1.ListOrdersResponse
+	(*CancelOrderRequest)(nil),             // 8: examples.commerce.v1.CancelOrderRequest
+	(*CancelOrderResponse)(nil),            // 9: examples.commerce.v1.CancelOrderResponse
+	(*DeleteOrderPermanentlyRequest)(nil),  // 10: examples.commerce.v1.DeleteOrderPermanentlyRequest
+	(*DeleteOrderPermanentlyResponse)(nil), // 11: examples.commerce.v1.DeleteOrderPermanentlyResponse
+	(*GetCustomerRequest)(nil),             // 12: examples.commerce.v1.GetCustomerRequest
+	(*GetCustomerResponse)(nil),            // 13: examples.commerce.v1.GetCustomerResponse
+	(*GetShippingStatusRequest)(nil),       // 14: examples.commerce.v1.GetShippingStatusRequest
+	(*GetShippingStatusResponse)(nil),      // 15: examples.commerce.v1.GetShippingStatusResponse
 }
 var file_examples_commerce_v1_commerce_proto_depIdxs = []int32{
 	0,  // 0: examples.commerce.v1.Order.total_amount:type_name -> examples.commerce.v1.Money
 	1,  // 1: examples.commerce.v1.GetOrderResponse.order:type_name -> examples.commerce.v1.Order
-	1,  // 2: examples.commerce.v1.CancelOrderResponse.order:type_name -> examples.commerce.v1.Order
-	2,  // 3: examples.commerce.v1.GetCustomerResponse.customer:type_name -> examples.commerce.v1.Customer
-	3,  // 4: examples.commerce.v1.GetShippingStatusResponse.shipping:type_name -> examples.commerce.v1.ShippingStatus
-	4,  // 5: examples.commerce.v1.OrderService.GetOrder:input_type -> examples.commerce.v1.GetOrderRequest
-	6,  // 6: examples.commerce.v1.OrderService.CancelOrder:input_type -> examples.commerce.v1.CancelOrderRequest
-	8,  // 7: examples.commerce.v1.OrderService.DeleteOrderPermanently:input_type -> examples.commerce.v1.DeleteOrderPermanentlyRequest
-	10, // 8: examples.commerce.v1.CustomerService.GetCustomer:input_type -> examples.commerce.v1.GetCustomerRequest
-	12, // 9: examples.commerce.v1.ShippingService.GetShippingStatus:input_type -> examples.commerce.v1.GetShippingStatusRequest
-	5,  // 10: examples.commerce.v1.OrderService.GetOrder:output_type -> examples.commerce.v1.GetOrderResponse
-	7,  // 11: examples.commerce.v1.OrderService.CancelOrder:output_type -> examples.commerce.v1.CancelOrderResponse
-	9,  // 12: examples.commerce.v1.OrderService.DeleteOrderPermanently:output_type -> examples.commerce.v1.DeleteOrderPermanentlyResponse
-	11, // 13: examples.commerce.v1.CustomerService.GetCustomer:output_type -> examples.commerce.v1.GetCustomerResponse
-	13, // 14: examples.commerce.v1.ShippingService.GetShippingStatus:output_type -> examples.commerce.v1.GetShippingStatusResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	1,  // 2: examples.commerce.v1.ListOrdersResponse.orders:type_name -> examples.commerce.v1.Order
+	1,  // 3: examples.commerce.v1.CancelOrderResponse.order:type_name -> examples.commerce.v1.Order
+	2,  // 4: examples.commerce.v1.GetCustomerResponse.customer:type_name -> examples.commerce.v1.Customer
+	3,  // 5: examples.commerce.v1.GetShippingStatusResponse.shipping:type_name -> examples.commerce.v1.ShippingStatus
+	4,  // 6: examples.commerce.v1.OrderService.GetOrder:input_type -> examples.commerce.v1.GetOrderRequest
+	6,  // 7: examples.commerce.v1.OrderService.ListOrders:input_type -> examples.commerce.v1.ListOrdersRequest
+	8,  // 8: examples.commerce.v1.OrderService.CancelOrder:input_type -> examples.commerce.v1.CancelOrderRequest
+	10, // 9: examples.commerce.v1.OrderService.DeleteOrderPermanently:input_type -> examples.commerce.v1.DeleteOrderPermanentlyRequest
+	12, // 10: examples.commerce.v1.CustomerService.GetCustomer:input_type -> examples.commerce.v1.GetCustomerRequest
+	14, // 11: examples.commerce.v1.ShippingService.GetShippingStatus:input_type -> examples.commerce.v1.GetShippingStatusRequest
+	5,  // 12: examples.commerce.v1.OrderService.GetOrder:output_type -> examples.commerce.v1.GetOrderResponse
+	7,  // 13: examples.commerce.v1.OrderService.ListOrders:output_type -> examples.commerce.v1.ListOrdersResponse
+	9,  // 14: examples.commerce.v1.OrderService.CancelOrder:output_type -> examples.commerce.v1.CancelOrderResponse
+	11, // 15: examples.commerce.v1.OrderService.DeleteOrderPermanently:output_type -> examples.commerce.v1.DeleteOrderPermanentlyResponse
+	13, // 16: examples.commerce.v1.CustomerService.GetCustomer:output_type -> examples.commerce.v1.GetCustomerResponse
+	15, // 17: examples.commerce.v1.ShippingService.GetShippingStatus:output_type -> examples.commerce.v1.GetShippingStatusResponse
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_examples_commerce_v1_commerce_proto_init() }
@@ -897,7 +1025,7 @@ func file_examples_commerce_v1_commerce_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_examples_commerce_v1_commerce_proto_rawDesc), len(file_examples_commerce_v1_commerce_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

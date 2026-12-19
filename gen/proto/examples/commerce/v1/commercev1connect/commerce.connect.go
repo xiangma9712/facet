@@ -39,6 +39,8 @@ const (
 const (
 	// OrderServiceGetOrderProcedure is the fully-qualified name of the OrderService's GetOrder RPC.
 	OrderServiceGetOrderProcedure = "/examples.commerce.v1.OrderService/GetOrder"
+	// OrderServiceListOrdersProcedure is the fully-qualified name of the OrderService's ListOrders RPC.
+	OrderServiceListOrdersProcedure = "/examples.commerce.v1.OrderService/ListOrders"
 	// OrderServiceCancelOrderProcedure is the fully-qualified name of the OrderService's CancelOrder
 	// RPC.
 	OrderServiceCancelOrderProcedure = "/examples.commerce.v1.OrderService/CancelOrder"
@@ -56,6 +58,7 @@ const (
 // OrderServiceClient is a client for the examples.commerce.v1.OrderService service.
 type OrderServiceClient interface {
 	GetOrder(context.Context, *connect.Request[v1.GetOrderRequest]) (*connect.Response[v1.GetOrderResponse], error)
+	ListOrders(context.Context, *connect.Request[v1.ListOrdersRequest]) (*connect.Response[v1.ListOrdersResponse], error)
 	CancelOrder(context.Context, *connect.Request[v1.CancelOrderRequest]) (*connect.Response[v1.CancelOrderResponse], error)
 	DeleteOrderPermanently(context.Context, *connect.Request[v1.DeleteOrderPermanentlyRequest]) (*connect.Response[v1.DeleteOrderPermanentlyResponse], error)
 }
@@ -77,6 +80,12 @@ func NewOrderServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(orderServiceMethods.ByName("GetOrder")),
 			connect.WithClientOptions(opts...),
 		),
+		listOrders: connect.NewClient[v1.ListOrdersRequest, v1.ListOrdersResponse](
+			httpClient,
+			baseURL+OrderServiceListOrdersProcedure,
+			connect.WithSchema(orderServiceMethods.ByName("ListOrders")),
+			connect.WithClientOptions(opts...),
+		),
 		cancelOrder: connect.NewClient[v1.CancelOrderRequest, v1.CancelOrderResponse](
 			httpClient,
 			baseURL+OrderServiceCancelOrderProcedure,
@@ -95,6 +104,7 @@ func NewOrderServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 // orderServiceClient implements OrderServiceClient.
 type orderServiceClient struct {
 	getOrder               *connect.Client[v1.GetOrderRequest, v1.GetOrderResponse]
+	listOrders             *connect.Client[v1.ListOrdersRequest, v1.ListOrdersResponse]
 	cancelOrder            *connect.Client[v1.CancelOrderRequest, v1.CancelOrderResponse]
 	deleteOrderPermanently *connect.Client[v1.DeleteOrderPermanentlyRequest, v1.DeleteOrderPermanentlyResponse]
 }
@@ -102,6 +112,11 @@ type orderServiceClient struct {
 // GetOrder calls examples.commerce.v1.OrderService.GetOrder.
 func (c *orderServiceClient) GetOrder(ctx context.Context, req *connect.Request[v1.GetOrderRequest]) (*connect.Response[v1.GetOrderResponse], error) {
 	return c.getOrder.CallUnary(ctx, req)
+}
+
+// ListOrders calls examples.commerce.v1.OrderService.ListOrders.
+func (c *orderServiceClient) ListOrders(ctx context.Context, req *connect.Request[v1.ListOrdersRequest]) (*connect.Response[v1.ListOrdersResponse], error) {
+	return c.listOrders.CallUnary(ctx, req)
 }
 
 // CancelOrder calls examples.commerce.v1.OrderService.CancelOrder.
@@ -117,6 +132,7 @@ func (c *orderServiceClient) DeleteOrderPermanently(ctx context.Context, req *co
 // OrderServiceHandler is an implementation of the examples.commerce.v1.OrderService service.
 type OrderServiceHandler interface {
 	GetOrder(context.Context, *connect.Request[v1.GetOrderRequest]) (*connect.Response[v1.GetOrderResponse], error)
+	ListOrders(context.Context, *connect.Request[v1.ListOrdersRequest]) (*connect.Response[v1.ListOrdersResponse], error)
 	CancelOrder(context.Context, *connect.Request[v1.CancelOrderRequest]) (*connect.Response[v1.CancelOrderResponse], error)
 	DeleteOrderPermanently(context.Context, *connect.Request[v1.DeleteOrderPermanentlyRequest]) (*connect.Response[v1.DeleteOrderPermanentlyResponse], error)
 }
@@ -132,6 +148,12 @@ func NewOrderServiceHandler(svc OrderServiceHandler, opts ...connect.HandlerOpti
 		OrderServiceGetOrderProcedure,
 		svc.GetOrder,
 		connect.WithSchema(orderServiceMethods.ByName("GetOrder")),
+		connect.WithHandlerOptions(opts...),
+	)
+	orderServiceListOrdersHandler := connect.NewUnaryHandler(
+		OrderServiceListOrdersProcedure,
+		svc.ListOrders,
+		connect.WithSchema(orderServiceMethods.ByName("ListOrders")),
 		connect.WithHandlerOptions(opts...),
 	)
 	orderServiceCancelOrderHandler := connect.NewUnaryHandler(
@@ -150,6 +172,8 @@ func NewOrderServiceHandler(svc OrderServiceHandler, opts ...connect.HandlerOpti
 		switch r.URL.Path {
 		case OrderServiceGetOrderProcedure:
 			orderServiceGetOrderHandler.ServeHTTP(w, r)
+		case OrderServiceListOrdersProcedure:
+			orderServiceListOrdersHandler.ServeHTTP(w, r)
 		case OrderServiceCancelOrderProcedure:
 			orderServiceCancelOrderHandler.ServeHTTP(w, r)
 		case OrderServiceDeleteOrderPermanentlyProcedure:
@@ -165,6 +189,10 @@ type UnimplementedOrderServiceHandler struct{}
 
 func (UnimplementedOrderServiceHandler) GetOrder(context.Context, *connect.Request[v1.GetOrderRequest]) (*connect.Response[v1.GetOrderResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("examples.commerce.v1.OrderService.GetOrder is not implemented"))
+}
+
+func (UnimplementedOrderServiceHandler) ListOrders(context.Context, *connect.Request[v1.ListOrdersRequest]) (*connect.Response[v1.ListOrdersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("examples.commerce.v1.OrderService.ListOrders is not implemented"))
 }
 
 func (UnimplementedOrderServiceHandler) CancelOrder(context.Context, *connect.Request[v1.CancelOrderRequest]) (*connect.Response[v1.CancelOrderResponse], error) {

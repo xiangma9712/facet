@@ -3,14 +3,13 @@ package commerce_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/xiangma9712/facet/examples/commerce/webcustom"
 	commercev1 "github.com/xiangma9712/facet/gen/proto/examples/commerce/v1"
 	"github.com/xiangma9712/facet/gen/proto/examples/commerce/v1/commercev1connect"
+	"github.com/xiangma9712/facet/gen/proto/facet/authz/v1/authzv1connect"
 	"github.com/xiangma9712/facet/pkg/auth"
 	"github.com/xiangma9712/facet/pkg/authz"
 	"github.com/xiangma9712/facet/pkg/runtime"
@@ -32,50 +32,82 @@ type testStack struct {
 	mcpURL      string
 	coreClient  commercev1connect.OrderServiceClient
 	verifier    *auth.Verifier
-	webPriv     ed25519.PrivateKey
-	mcpPriv     ed25519.PrivateKey
-	confirmPriv ed25519.PrivateKey
+	webKeys     *auth.RotatingKeyManager
+	mcpKeys     *auth.RotatingKeyManager
+	confirmKeys *auth.RotatingKeyManager
+	auditMu     sync.Mutex
+	auditEvents []authz.AuditEvent
 	cleanup     func()
 }
 
 func newTestStack(t *testing.T) *testStack {
 	t.Helper()
 
-	webPub, webPriv, err := ed25519.GenerateKey(rand.Reader)
+	webKeys, err := auth.NewRotatingKeyManager() // default ES384
 	if err != nil {
 		t.Fatal(err)
 	}
-	mcpPub, mcpPriv, err := ed25519.GenerateKey(rand.Reader)
+	mcpKeys, err := auth.NewRotatingKeyManager(auth.WithAlgorithm(auth.AlgMLDSA65)) // PQC opt-in
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirmPub, confirmPriv, err := ed25519.GenerateKey(rand.Reader)
+	confirmKeys, err := auth.NewRotatingKeyManager()
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	webJWKSSrv := httptest.NewServer(webKeys.JWKSHandler())
+	mcpJWKSSrv := httptest.NewServer(mcpKeys.JWKSHandler())
+
+	webProvider := auth.NewRemoteJWKSProvider(webJWKSSrv.URL, webJWKSSrv.Client())
+	webProvider.RefreshCooldown = 0
+	mcpProvider := auth.NewRemoteJWKSProvider(mcpJWKSSrv.URL, mcpJWKSSrv.Client())
+	mcpProvider.RefreshCooldown = 0
+
+	ts := &testStack{
+		webKeys:     webKeys,
+		mcpKeys:     mcpKeys,
+		confirmKeys: confirmKeys,
 	}
 
 	store := core.NewDemoStore()
 	authorizer := store.Authorizer()
 	verifier := auth.NewVerifier("commerce-core", map[string]auth.TrustedIssuer{
-		"web-bff": {PublicKey: webPub, AllowedSurface: auth.SurfaceWeb, ScopeCeiling: webbff.ScopeCeiling()},
-		"mcp-bff": {PublicKey: mcpPub, AllowedSurface: auth.SurfaceMCP, ScopeCeiling: mcpbff.ScopeCeiling()},
+		"web-bff": {KeyProvider: webProvider, AllowedSurface: auth.SurfaceWeb, ScopeCeiling: webbff.ScopeCeiling(), AllowedAlgs: []auth.SigningAlgorithm{auth.AlgES384}},
+		"mcp-bff": {KeyProvider: mcpProvider, AllowedSurface: auth.SurfaceMCP, ScopeCeiling: mcpbff.ScopeCeiling(), AllowedAlgs: []auth.SigningAlgorithm{auth.AlgMLDSA65}},
+	})
+	ts.verifier = verifier
+
+	auditSink := authz.AuditSinkFunc(func(_ context.Context, evt authz.AuditEvent) {
+		ts.auditMu.Lock()
+		ts.auditEvents = append(ts.auditEvents, evt)
+		ts.auditMu.Unlock()
 	})
 
 	svc := &core.Service{Store: store}
-	coreOpts := connect.WithInterceptors(authz.NewCoreInterceptor(verifier, authorizer, authz.NewProtoRuleResolver()))
+	ts.svc = svc
+	coreOpts := connect.WithInterceptors(
+		authz.NewCoreInterceptor(verifier, authorizer, authz.NewProtoRuleResolver(), authz.WithAuditSink(auditSink)),
+	)
 	coreMux := http.NewServeMux()
 	coreMux.Handle(commercev1connect.NewOrderServiceHandler(svc, coreOpts))
 	coreMux.Handle(commercev1connect.NewCustomerServiceHandler(svc, coreOpts))
 	coreMux.Handle(commercev1connect.NewShippingServiceHandler(svc, coreOpts))
-	coreSrv := httptest.NewServer(coreMux)
+	coreMux.Handle(authzv1connect.NewCapabilityServiceHandler(authz.NewCapabilityServer(authorizer), coreOpts))
 
-	clientOpts := connect.WithInterceptors(auth.NewOutboundTokenInterceptor())
-	orderClient := commercev1connect.NewOrderServiceClient(coreSrv.Client(), coreSrv.URL, clientOpts)
-	customerClient := commercev1connect.NewCustomerServiceClient(coreSrv.Client(), coreSrv.URL, clientOpts)
-	shippingClient := commercev1connect.NewShippingServiceClient(coreSrv.Client(), coreSrv.URL, clientOpts)
+	// Core serves native gRPC over HTTP/2 (h2c).
+	coreSrv := httptest.NewServer(runtime.NewGRPCServerHandler(coreMux))
 
-	// Web BFF using ChainAdapters: Cookie adapter + Header adapter.
-	webExchanger := auth.NewLocalEd25519Exchanger("web-bff", auth.SurfaceWeb, "commerce-core", webPriv, 60*time.Second, webbff.ScopeCeiling())
+	h2cClient := runtime.NewH2CClient()
+	grpcOpts := runtime.NewGRPCClientOptions()
+	orderClient := commercev1connect.NewOrderServiceClient(h2cClient, coreSrv.URL, grpcOpts...)
+	customerClient := commercev1connect.NewCustomerServiceClient(h2cClient, coreSrv.URL, grpcOpts...)
+	shippingClient := commercev1connect.NewShippingServiceClient(h2cClient, coreSrv.URL, grpcOpts...)
+	capClient := authzv1connect.NewCapabilityServiceClient(h2cClient, coreSrv.URL, grpcOpts...)
+	ts.coreClient = orderClient
+
+	// Web BFF using ChainAdapters (Cookie + Header) and gRPC CapabilityService client.
+	webExchanger := auth.NewLocalTokenExchanger("web-bff", auth.SurfaceWeb, "commerce-core", webKeys, 60*time.Second, webbff.ScopeCeiling())
 	webAdapter := auth.ChainAdapters([]auth.AuthAdapter{
 		auth.AuthAdapterFunc(func(_ context.Context, r *http.Request) (*auth.EdgeIdentity, error) {
 			c, err := r.Cookie("session")
@@ -111,17 +143,18 @@ func newTestStack(t *testing.T) *testStack {
 		}),
 	})
 	web := webbff.NewBFF(webbff.Clients{
-		OrderService:    orderClient,
-		CustomerService: customerClient,
-		ShippingService: shippingClient,
-		Authorizer:      authorizer,
+		OrderService:      orderClient,
+		CustomerService:   customerClient,
+		ShippingService:   shippingClient,
+		CapabilityService: capClient,
 	}, webAdapter, webExchanger, &webcustom.Handlers{})
 	webMux := http.NewServeMux()
 	web.RegisterHTTP(webMux)
 	webSrv := httptest.NewServer(webMux)
+	ts.webURL = webSrv.URL
 
-	// MCP Server with RFC 9728 ChallengeError + SignedConfirmationTicket.
-	mcpExchanger := auth.NewLocalEd25519Exchanger("mcp-bff", auth.SurfaceMCP, "commerce-core", mcpPriv, 60*time.Second, mcpbff.ScopeCeiling())
+	// MCP Server with ML-DSA-65 PQC Token Exchange + RFC 9728 ChallengeError + SignedConfirmationTicket.
+	mcpExchanger := auth.NewLocalTokenExchanger("mcp-bff", auth.SurfaceMCP, "commerce-core", mcpKeys, 60*time.Second, mcpbff.ScopeCeiling())
 	mcpAdapter := auth.AuthAdapterFunc(func(_ context.Context, r *http.Request) (*auth.EdgeIdentity, error) {
 		hdr := r.Header.Get("Authorization")
 		if hdr == "" {
@@ -143,32 +176,67 @@ func newTestStack(t *testing.T) *testStack {
 		ShippingService: shippingClient,
 	}, mcpAdapter, mcpExchanger)
 	mcpRuntime := runtime.NewMCPServer("commerce-mcp", "0.1.0", mcpAdapter, mcpExchanger)
-	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{PublicKey: confirmPub}
+	mcpRuntime.ConfirmationVerifier = &auth.SignedConfirmationTicket{KeyProvider: confirmKeys}
 	mcp.RegisterMCP(mcpRuntime)
 	mcpSrv := httptest.NewServer(mcpRuntime)
+	ts.mcpURL = mcpSrv.URL
 
-	return &testStack{
-		svc:         svc,
-		webURL:      webSrv.URL,
-		mcpURL:      mcpSrv.URL,
-		coreClient:  orderClient,
-		verifier:    verifier,
-		webPriv:     webPriv,
-		mcpPriv:     mcpPriv,
-		confirmPriv: confirmPriv,
-		cleanup: func() {
-			mcpSrv.Close()
-			webSrv.Close()
-			coreSrv.Close()
-		},
+	ts.cleanup = func() {
+		mcpSrv.Close()
+		webSrv.Close()
+		coreSrv.Close()
+		mcpJWKSSrv.Close()
+		webJWKSSrv.Close()
 	}
+	return ts
 }
 
-func TestWebBFF_DAGProjectionCapabilitiesAndAuthz(t *testing.T) {
+func TestWebBFF_ListOrdersQueryAndPagination(t *testing.T) {
 	st := newTestStack(t)
 	defer st.cleanup()
 
-	// 1. Alice via Session Cookie (ChainAdapters #1) gets order summary, email, shipping, capabilities.
+	// Alice owns ord_1 (CONFIRMED), ord_3 (CONFIRMED), ord_4 (SHIPPED); Bob owns ord_2.
+	req, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1", nil)
+	req.Header.Set("Cookie", "session=alice-session")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(raw))
+	}
+	var page1 webbff.ListOrdersOutput
+	if err := json.Unmarshal(raw, &page1); err != nil {
+		t.Fatal(err)
+	}
+	if len(page1.Orders) != 1 || page1.Orders[0].Id != "ord_1" || page1.NextCursor != "ord_1" {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+
+	// Page 2 using next_cursor returns ord_3 and empty next_cursor.
+	req2, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1&cursor="+page1.NextCursor, nil)
+	req2.Header.Set("Cookie", "session=alice-session")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	var page2 webbff.ListOrdersOutput
+	if err := json.Unmarshal(raw2, &page2); err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Orders) != 1 || page2.Orders[0].Id != "ord_3" || page2.NextCursor != "" {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+}
+
+func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
+	st := newTestStack(t)
+	defer st.cleanup()
+
 	req, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req.Header.Set("Cookie", "session=alice-session")
 	resp, err := http.DefaultClient.Do(req)
@@ -179,6 +247,9 @@ func TestWebBFF_DAGProjectionCapabilitiesAndAuthz(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(raw))
+	}
+	if resp.Header.Get("X-Request-Id") == "" {
+		t.Fatal("expected X-Request-Id header on response")
 	}
 	if strings.Contains(string(raw), "internal_margin_bps") || strings.Contains(string(raw), "ssn") {
 		t.Fatalf("internal fields leaked to web response: %s", string(raw))
@@ -194,10 +265,25 @@ func TestWebBFF_DAGProjectionCapabilitiesAndAuthz(t *testing.T) {
 		t.Fatalf("expected email when pii:read granted, got %v", page.CustomerEmail)
 	}
 	if !page.CanCancel || page.CanDelete {
-		t.Fatalf("expected can_cancel=true, can_delete=false, got %v/%v", page.CanCancel, page.CanDelete)
+		t.Fatalf("expected remote gRPC capabilities can_cancel=true, can_delete=false, got %v/%v", page.CanCancel, page.CanDelete)
 	}
 
-	// 2. Without pii:read (ChainAdapters #2 via header), customer_email is redacted automatically.
+	// Verify AuditSink captured all 4 gRPC calls (GetOrder, GetShippingStatus, GetCustomer, EvaluateCapabilities)
+	// with matching RequestID and SurfaceWeb!
+	st.auditMu.Lock()
+	evts := append([]authz.AuditEvent(nil), st.auditEvents...)
+	st.auditMu.Unlock()
+	if len(evts) != 4 {
+		t.Fatalf("expected 4 audit events (including remote CapabilityService gRPC), got %d", len(evts))
+	}
+	reqID := resp.Header.Get("X-Request-Id")
+	for _, e := range evts {
+		if e.Surface != auth.SurfaceWeb || e.Subject != "user:alice" || e.RequestID != reqID || !e.Allowed {
+			t.Fatalf("unexpected audit event: %+v", e)
+		}
+	}
+
+	// Without pii:read, customer_email is redacted automatically.
 	req2, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req2.Header.Set("X-Test-User", "user:alice")
 	req2.Header.Set("X-Test-Scopes", "orders:read,customers:read,shipping:read")
@@ -211,7 +297,7 @@ func TestWebBFF_DAGProjectionCapabilitiesAndAuthz(t *testing.T) {
 		t.Fatalf("email should be redacted without pii:read: %s", string(raw2))
 	}
 
-	// 3. Cross-user access (Bob requesting Alice's order) is blocked by Core Authz.
+	// Cross-user access (Bob requesting Alice's order) is blocked by Core Authz.
 	req3, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req3.Header.Set("X-Test-User", "user:bob")
 	resp3, err := http.DefaultClient.Do(req3)
@@ -224,11 +310,11 @@ func TestWebBFF_DAGProjectionCapabilitiesAndAuthz(t *testing.T) {
 	}
 }
 
-func TestWebBFF_EscapeHatchAndAuthModes(t *testing.T) {
+func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 	st := newTestStack(t)
 	defer st.cleanup()
 
-	// 1. auth: public succeeds without any credentials.
+	// 1. auth: public succeeds without credentials.
 	resp, err := http.Get(st.webURL + "/api/status")
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +349,7 @@ func TestWebBFF_EscapeHatchAndAuthModes(t *testing.T) {
 		t.Fatalf("expected authenticated user:alice, got %d: %s", resp3.StatusCode, string(raw3))
 	}
 
-	// 4. auth: optional STILL rejects malformed/invalid credentials (no silent downgrade).
+	// 4. auth: optional still rejects malformed/invalid credentials.
 	req4, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/me", nil)
 	req4.Header.Set("Cookie", "session=forged-cookie")
 	resp4, err := http.DefaultClient.Do(req4)
@@ -295,9 +381,29 @@ func TestWebBFF_EscapeHatchAndAuthModes(t *testing.T) {
 	if out.CancelledCount != 1 || len(out.FailedIds) != 1 || out.FailedIds[0] != "ord_2" {
 		t.Fatalf("unexpected bulk cancel result: %+v", out)
 	}
+
+	// 6. Error sanitization: when Core returns CodeInternal (witness violation), HTTP BFF hides internal details!
+	st.svc.SkipAuthzCheckForTest = true
+	req6, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
+	req6.Header.Set("Cookie", "session=alice-session")
+	resp6, err := http.DefaultClient.Do(req6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw6, _ := io.ReadAll(resp6.Body)
+	resp6.Body.Close()
+	if resp6.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on witness violation, got %d", resp6.StatusCode)
+	}
+	if strings.Contains(string(raw6), "witness") {
+		t.Fatalf("internal witness error leaked to HTTP client: %s", string(raw6))
+	}
+	if !strings.Contains(string(raw6), `"internal server error"`) || !strings.Contains(string(raw6), `"request_id"`) {
+		t.Fatalf("expected sanitized error with request_id, got: %s", string(raw6))
+	}
 }
 
-func TestMCP_ChallengeConfirmationTicketAndCoarseTool(t *testing.T) {
+func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	st := newTestStack(t)
 	defer st.cleanup()
 
@@ -310,29 +416,32 @@ func TestMCP_ChallengeConfirmationTicketAndCoarseTool(t *testing.T) {
 		t.Fatalf("expected RFC 9728 WWW-Authenticate header, got %q", wa)
 	}
 
-	// 1. tools/list returns both compiled tools with behavioral annotations.
-	_, listRes := callMCPWithResp(t, st.mcpURL, "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-	if !strings.Contains(listRes, `"name":"get_order_overview"`) || !strings.Contains(listRes, `"readOnlyHint":true`) || !strings.Contains(listRes, `"destructiveHint":true`) {
-		t.Fatalf("unexpected tools/list payload: %s", listRes)
+	// 1. list_orders caps Alice's 3 orders to max_items=2 to protect LLM context window!
+	_, listOrdersRes := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_orders","arguments":{"status":""}}}`)
+	if strings.Contains(listOrdersRes, "ord_4") || !strings.Contains(listOrdersRes, "ord_1") || !strings.Contains(listOrdersRes, "ord_3") {
+		t.Fatalf("expected max_items=2 to cap list to [ord_1, ord_3], got: %s", listOrdersRes)
 	}
 
-	// 2. tools/call get_order_overview returns concise summary without PII or internal fields.
+	// 2. Rotate MCP's ML-DSA-65 signing key live -> next call transparently refreshes remote JWKS!
+	if _, err := st.mcpKeys.Rotate(); err != nil {
+		t.Fatal(err)
+	}
 	_, res1 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_order_overview","arguments":{"order_id":"ord_1"}}}`)
 	if strings.Contains(res1, "alice@example.com") || strings.Contains(res1, "internal_margin_bps") {
 		t.Fatalf("sensitive field leaked in MCP tool output: %s", res1)
 	}
 	if !strings.Contains(res1, "Alice Tanaka") || !strings.Contains(res1, "IN_TRANSIT") {
-		t.Fatalf("missing expected summary data in MCP response: %s", res1)
+		t.Fatalf("missing expected summary data in MCP response after ML-DSA-65 rotation: %s", res1)
 	}
 
-	// 3. cancel_order WITHOUT confirmation ticket is blocked by Core AI_AGENT_POLICY_REQUIRE_CONFIRMATION.
+	// 3. cancel_order WITHOUT confirmation ticket returns structured recovery hint!
 	_, res2 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"test"}}}`)
-	if !strings.Contains(res2, `"isError":true`) || !strings.Contains(res2, "requires explicit user confirmation") {
-		t.Fatalf("expected Core to reject unconfirmed AI agent cancel, got: %s", res2)
+	if !strings.Contains(res2, `"isError":true`) || !strings.Contains(res2, `"error_code":"confirmation_required"`) || !strings.Contains(res2, `"requires_confirmation":true`) {
+		t.Fatalf("expected structured confirmation_required hint, got: %s", res2)
 	}
 
 	// 4. cancel_order WITH TAMPERED confirmation ticket (signed for ord_1, replayed for ord_2) is rejected!
-	ticket, err := auth.MintConfirmationTicket(st.confirmPriv, "user:alice", "cancel_order", json.RawMessage(`{"order_id":"ord_1","reason":"confirmed"}`), time.Minute)
+	ticket, err := auth.MintConfirmationTicket(st.confirmKeys, "user:alice", "cancel_order", json.RawMessage(`{"order_id":"ord_1","reason":"confirmed"}`), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +461,7 @@ func TestTokenExchange_SurfacePinningAndScopeCeilingDefenseInDepth(t *testing.T)
 	st := newTestStack(t)
 	defer st.cleanup()
 
-	forgedWebExchanger := auth.NewLocalEd25519Exchanger("mcp-bff", auth.SurfaceWeb, "commerce-core", st.mcpPriv, time.Minute, nil)
+	forgedWebExchanger := auth.NewLocalTokenExchanger("mcp-bff", auth.SurfaceWeb, "commerce-core", st.mcpKeys, time.Minute, nil)
 	tok, _, err := forgedWebExchanger.Exchange(&auth.EdgeIdentity{Subject: "user:alice", GrantedScopes: []string{"orders:read"}}, auth.ExchangeOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +470,7 @@ func TestTokenExchange_SurfacePinningAndScopeCeilingDefenseInDepth(t *testing.T)
 		t.Fatalf("expected ErrSurfaceMismatch, got: %v", err)
 	}
 
-	forgedScopeExchanger := auth.NewLocalEd25519Exchanger("mcp-bff", auth.SurfaceMCP, "commerce-core", st.mcpPriv, time.Minute, nil)
+	forgedScopeExchanger := auth.NewLocalTokenExchanger("mcp-bff", auth.SurfaceMCP, "commerce-core", st.mcpKeys, time.Minute, nil)
 	tok2, _, err := forgedScopeExchanger.Exchange(&auth.EdgeIdentity{Subject: "user:alice", GrantedScopes: []string{"orders:admin_delete"}}, auth.ExchangeOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +486,7 @@ func TestCoreContextWitness_BlocksMissingResourceCheck(t *testing.T) {
 
 	st.svc.SkipAuthzCheckForTest = true
 
-	webExchanger := auth.NewLocalEd25519Exchanger("web-bff", auth.SurfaceWeb, "commerce-core", st.webPriv, time.Minute, webbff.ScopeCeiling())
+	webExchanger := auth.NewLocalTokenExchanger("web-bff", auth.SurfaceWeb, "commerce-core", st.webKeys, time.Minute, webbff.ScopeCeiling())
 	tok, _, err := webExchanger.Exchange(&auth.EdgeIdentity{Subject: "user:alice", GrantedScopes: []string{"orders:read"}}, auth.ExchangeOptions{})
 	if err != nil {
 		t.Fatal(err)

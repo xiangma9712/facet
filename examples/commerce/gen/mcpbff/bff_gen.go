@@ -20,7 +20,7 @@ func ScopeCeiling() []string {
 	return []string{"orders:read", "orders:cancel", "customers:read", "shipping:read"}
 }
 
-// Clients holds typed Connect clients for the Core services invoked by this surface.
+// Clients holds typed gRPC/Connect clients for the Core services invoked by this surface.
 type Clients struct {
 	CustomerService commercev1connect.CustomerServiceClient
 	OrderService    commercev1connect.OrderServiceClient
@@ -56,6 +56,48 @@ func ProjectOrderBrief(src *commercev1.Order) OrderBrief {
 		Status:     src.GetStatus(),
 		TotalCents: src.GetTotalAmount().GetCents(),
 	}
+}
+
+// ProjectOrderBriefList projects a slice of Core Order messages with optional maxItems capping.
+func ProjectOrderBriefList(items []*commercev1.Order, maxItems int) []OrderBrief {
+	n := len(items)
+	if maxItems > 0 && n > maxItems {
+		n = maxItems
+	}
+	out := make([]OrderBrief, n)
+	for i := 0; i < n; i++ {
+		out[i] = ProjectOrderBrief(items[i])
+	}
+	return out
+}
+
+type ListOrdersInput struct {
+	Status string `json:"status"`
+}
+
+type ListOrdersOutput struct {
+	NextCursor string       `json:"next_cursor"`
+	Orders     []OrderBrief `json:"orders"`
+}
+
+// ListOrders executes the compiled DAG for operation "list_orders".
+func (b *BFF) ListOrders(ctx context.Context, in ListOrdersInput) (ListOrdersOutput, error) {
+	var stepList *commercev1.ListOrdersResponse
+
+	// Wave 0
+	req := &commercev1.ListOrdersRequest{
+		Status: in.Status,
+	}
+	resp, err := b.Clients.OrderService.ListOrders(ctx, connect.NewRequest(req))
+	if err != nil {
+		return ListOrdersOutput{}, err
+	}
+	stepList = resp.Msg
+
+	var out ListOrdersOutput
+	out.NextCursor = stepList.GetNextCursor()
+	out.Orders = ProjectOrderBriefList(stepList.GetOrders(), 2)
+	return out, nil
 }
 
 type GetOrderOverviewInput struct {
@@ -158,6 +200,33 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 
 // RegisterMCP registers all compiled operations as strongly-typed MCP tools.
 func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
+	srv.RegisterTool(runtime.MCPTool{
+		Name:        "list_orders",
+		Description: "List up to 2 recent orders for the user (capped to keep LLM context compact).",
+		AuthMode:    "required",
+		Annotations: runtime.MCPToolAnnotations{
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+		},
+		RequireConfirmation: false,
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"status": map[string]any{"type": "string"},
+			},
+			"required": []string{"status"},
+		},
+		Handler: func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			var in ListOrdersInput
+			if len(rawArgs) > 0 {
+				if err := json.Unmarshal(rawArgs, &in); err != nil {
+					return nil, err
+				}
+			}
+			return b.ListOrders(ctx, in)
+		},
+	})
 	srv.RegisterTool(runtime.MCPTool{
 		Name:        "get_order_overview",
 		Description: "Get a concise summary of an order including customer display name and shipping status.",
