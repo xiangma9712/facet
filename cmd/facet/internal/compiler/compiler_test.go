@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiangma9712/facet/internal/compiler"
-	"github.com/xiangma9712/facet/internal/spec"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 )
 
 func protoRoot(t *testing.T) string {
 	t.Helper()
-	return filepath.Join("..", "..", "proto")
+	return filepath.Join("..", "..", "..", "..", "proto")
 }
 
 func TestCompileValidSurfaces(t *testing.T) {
@@ -22,7 +22,7 @@ func TestCompileValidSurfaces(t *testing.T) {
 		t.Fatalf("LoadProtoFiles: %v", err)
 	}
 
-	webSpec, err := spec.LoadFile(filepath.Join("..", "..", "examples", "commerce", "surfaces", "web.surface.yaml"))
+	webSpec, err := spec.LoadFile(filepath.Join("..", "..", "..", "..", "examples", "commerce", "surfaces", "web.surface.yaml"))
 	if err != nil {
 		t.Fatalf("LoadFile web: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestCompileValidSurfaces(t *testing.T) {
 		t.Fatalf("expected wave sizes [2, 2], got [%d, %d]", len(waves[0]), len(waves[1]))
 	}
 
-	mcpSpec, err := spec.LoadFile(filepath.Join("..", "..", "examples", "commerce", "surfaces", "mcp.surface.yaml"))
+	mcpSpec, err := spec.LoadFile(filepath.Join("..", "..", "..", "..", "examples", "commerce", "surfaces", "mcp.surface.yaml"))
 	if err != nil {
 		t.Fatalf("LoadFile mcp: %v", err)
 	}

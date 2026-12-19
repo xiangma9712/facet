@@ -26,19 +26,8 @@ jobs:
       - name: Lint protos
         run: buf lint
 
-      - name: Check core pkg/auth has zero circl/PQC dependency
-        run: |
-          if go list -f '{{.Imports}}' ./pkg/auth | grep -q circl; then
-            echo "ERROR: pkg/auth must not import cloudflare/circl directly"
-            exit 1
-          fi
-
-      - name: Check quickstart minimal BFF has zero facet/pkg or connect dependency
-        run: |
-          if go list -f '{{.Imports}}' ./examples/quickstart/gen/webbff | grep -E 'facet/pkg/|connectrpc.com/connect'; then
-            echo "ERROR: minimal quickstart BFF must not import facet/pkg/* or connectrpc.com/connect"
-            exit 1
-          fi
+      - name: Check module & zero-dep boundaries
+        run: make check-deps
 
       - name: Build descriptor set (.binpb) and validate surfaces
         run: |
@@ -51,13 +40,13 @@ jobs:
           go run ./cmd/facet audit -proto /tmp/core.binpb -spec examples/commerce/surfaces/web.surface.yaml -spec examples/commerce/surfaces/mcp.surface.yaml -strict
 
       - name: Vet
-        run: go vet ./...
+        run: make vet
 
       - name: Check modern Go idioms (go fix)
-        run: go fix -diff ./...
+        run: make modernize
 
       - name: Test with race detector (includes Golden tests)
-        run: go test -race -v ./...
+        run: make test
 
       - name: Surface breaking-change check
         run: make breaking
@@ -79,10 +68,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run golangci-lint (modernize, gosec, staticcheck, ...)
+      - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16
+          install-only: true
+
+      - name: Run golangci-lint across all modules (modernize, gosec, staticcheck, ...)
+        run: make lint
 
   vulncheck:
     runs-on: ubuntu-latest
@@ -95,5 +88,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Run govulncheck across all modules
+        run: make vuln

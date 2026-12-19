@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xiangma9712/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
 )
 
 // Change describes a backwards-incompatible change between two CompiledSurface versions.

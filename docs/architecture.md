@@ -32,8 +32,20 @@ Facet separates its **static governance compiler** (required core) from its **ru
 | Level | Components | External Runtime Deps | Ideal Adopter |
 |---|---|---|---|
 | **Level 1: Schema, Validator & Minimal Codegen** | `facet validate`, `facet audit`, `facet breaking`, `facet openapi`, `facet gen -client minimal` | Zero `facet/pkg/*` or `connectrpc` deps (stdlib HTTP, pure Go client interfaces, `MCPToolDef`) | Teams with existing gRPC/Envoy/OIDC/MCP stacks who want compile-time safety, data-lineage audits, and reflection-free projections first |
-| **Level 2: Thin Core Authz Guard** | `(facet.authz.v1.rule)`, `(facet.authz.v1.sensitivity)`, `pkg/authz` with `WithPrincipalExtractor` | Minimal Core interceptor (no Facet signing keys or verifier required) | Teams with SPIFFE/mTLS/OIDC gateways who want Default-Deny, AI Policy, Context Witness Guard, and uniform `AuditSink` |
+| **Level 2: Thin Core Authz Guard** | `(facet.authz.v1.rule)`, `(facet.authz.v1.sensitivity)`, `pkg/authz.Engine` (Connect adapter in `pkg/authz`, standard `google.golang.org/grpc` adapter in `pkg/authz/grpc`) with `WithPrincipalExtractor` | Minimal Core interceptor (no Facet signing keys or verifier required) | Teams with SPIFFE/mTLS/OIDC gateways who want Default-Deny, AI Policy, Context Witness Guard, and uniform `AuditSink` |
 | **Level 3: Opt-in Reference Stack** | `pkg/auth` (ES384 default / opt-in `pkg/auth/pqc` ML-DSA-65, 3h JWKS rotation, one-time `SignedConfirmationTicket`), `pkg/runtime`, `pkg/tracectx` | Optional reference implementation | New services and PoCs wanting an end-to-end golden path out of the box |
+
+### Multi-Module Workspace (`go.work`)
+
+To keep production SBOMs minimal, the repository is split into 5 independent Go modules coordinated by a root `go.work`:
+
+| Module | Purpose | Notable Dependencies |
+|---|---|---|
+| `github.com/xiangma9712/facet` (`.`) | Lightweight Core runtime (`pkg/auth`, `pkg/authz`, `pkg/runtime`, `pkg/tracectx`, `gen/proto`) | **Zero** `cloudflare/circl`, `cel-go`, `protocompile`, `yaml.v3`, or `google.golang.org/grpc` |
+| `github.com/xiangma9712/facet/cmd/facet` | Static governance CLI & compiler (`validate`, `audit`, `gen`, `openapi`, `breaking`) | `cel.dev/cel-go`, `protocompile`, `yaml.v3` |
+| `github.com/xiangma9712/facet/pkg/auth/pqc` | Opt-in post-quantum ML-DSA-65 signing (`FIPS 204`) | `github.com/cloudflare/circl` |
+| `github.com/xiangma9712/facet/pkg/authz/grpc` | Standard `google.golang.org/grpc` unary server & client interceptors (`authzgrpc`) | `google.golang.org/grpc` |
+| `github.com/xiangma9712/facet/examples` | Non-publishable runnable `quickstart` & `commerce` demos | Local workspace `replace` directives |
 
 ### Field Sensitivity & Data Lineage (`facet.authz.v1.sensitivity`)
 
@@ -84,6 +96,5 @@ $$\text{Allowed} = \text{TokenScope}(\text{scopes}, \text{action}) \;\land\; \te
 
 ## 6. Roadmap
 
-- Split `pkg/auth` + `pkg/auth/pqc` reference token-exchange stack into an optional Go module (`contrib/auth`) so Level 1/2 adopters never pull in reference key-rotation or PQC packages transitively.
-- Add native `google.golang.org/grpc` client adapter examples and official MCP Go SDK registration helpers consuming `-client minimal` `MCPToolDef` outputs.
+- Add official MCP Go SDK registration helpers consuming `-client minimal` `MCPToolDef` outputs.
 - Emit TypeScript types/clients from the same CompiledSurface IR alongside OpenAPI 3.1.

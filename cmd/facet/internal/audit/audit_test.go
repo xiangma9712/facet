@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiangma9712/facet/internal/audit"
-	"github.com/xiangma9712/facet/internal/compiler"
-	"github.com/xiangma9712/facet/internal/spec"
+	"github.com/xiangma9712/facet/cmd/facet/internal/audit"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 )
 
 func TestAnalyzeCommerceLeafLineageAndCleanStrict(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	files, err := compiler.LoadProtoSource(t.Context(), filepath.Join(root, "proto"))
 	if err != nil {
 		t.Fatalf("LoadProtoSource: %v", err)
@@ -58,7 +58,7 @@ func TestAnalyzeCommerceLeafLineageAndCleanStrict(t *testing.T) {
 }
 
 func TestAnalyzeExcludePackages(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	files, err := compiler.LoadProtoSource(t.Context(), filepath.Join(root, "proto"))
 	if err != nil {
 		t.Fatalf("LoadProtoSource: %v", err)
@@ -72,7 +72,7 @@ func TestAnalyzeExcludePackages(t *testing.T) {
 }
 
 func TestAuditDiffDetectsAddedRemovedGuardRemovedAndNewPII(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	files, err := compiler.LoadProtoSource(t.Context(), filepath.Join(root, "proto"))
 	if err != nil {
 		t.Fatalf("LoadProtoSource: %v", err)
@@ -155,7 +155,7 @@ operations:
 }
 
 func TestAnalyzeDetectsWarnings(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	files, err := compiler.LoadProtoSource(t.Context(), filepath.Join(root, "proto"))
 	if err != nil {
 		t.Fatalf("LoadProtoSource: %v", err)

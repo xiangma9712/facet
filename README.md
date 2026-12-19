@@ -36,7 +36,7 @@ You do **not** have to adopt Facet all at once:
    - Generate reflection-free Go BFFs with **`facet gen -client minimal`**: zero imports of `facet/pkg/*` or `connectrpc.com/connect`, pure Go client interfaces (compatible with `google.golang.org/grpc`, Connect, or mocks), stdlib `net/http` routing, and framework-agnostic `MCPToolDef` slices ready for the official MCP Go SDK.
 2. **Level 2 — Thin Core Authz Guard (bring your own SPIFFE / OIDC / mTLS)**
    - Annotate Core RPCs with `(facet.authz.v1.rule)` and fields with `(facet.authz.v1.sensitivity)`.
-   - Plug `authz.NewCoreInterceptorWithExtractor(extractor, authorizer, resolver)` into Core to get Default-Deny, Scope checks, AI Agent Policy, Context Witness Guard, and uniform `AuditSink` — **no Facet signing keys or token format required**.
+   - Powered by the transport-agnostic `authz.Engine`: plug `authz.NewCoreInterceptorWithExtractor(extractor, authorizer, resolver)` into **Connect**, or import the optional submodule `github.com/xiangma9712/facet/pkg/authz/grpc` (`authzgrpc.NewUnaryServerInterceptorWithExtractor`, `authzgrpc.NewUnaryClientInterceptor`) for standard **`google.golang.org/grpc`** servers and clients — **no Facet signing keys or token format required**.
 3. **Level 3 — Opt-in Reference Stack (batteries included for new services)**
    - Use `pkg/auth` (zero-external-dep **ES384** default; opt-in **ML-DSA-65 PQC** via `_ "github.com/xiangma9712/facet/pkg/auth/pqc"`), 3-hour `RotatingKeyManager`, `RemoteJWKSProvider`, RFC 9728 `ChallengeError`, one-time `SignedConfirmationTicket` + `NonceStore`, and zero-dep W3C `pkg/tracectx`.
 
@@ -90,17 +90,21 @@ See [docs/architecture.md](docs/architecture.md) for the full design RFC and roa
 
 ## Repository Layout
 
+The repository uses a **5-module `go.work` workspace** (`.`, `cmd/facet`, `pkg/auth/pqc`, `pkg/authz/grpc`, `examples`). The root runtime module's `go.mod`/SBOM excludes `cloudflare/circl`, `cel-go`, `protocompile`, `yaml.v3`, and `google.golang.org/grpc` (enforced by `make check-deps`).
+
 - `proto/facet/authz/v1/` — `Principal` (RFC 8693 `act`), `(facet.authz.v1.rule)`, `(facet.authz.v1.sensitivity)`, and `CapabilityService` gRPC definition
 - `schemas/surface.v1.schema.json` — JSON Schema Draft 2020-12 for Surface Spec IDE autocomplete & validation
-- `internal/spec/`, `internal/compiler/`, `internal/codegen/`, `internal/audit/`, `internal/breaking/` — Spec parser, `.proto`/`.binpb` + `cel-go` compiler, Go (`connect` / `minimal` with `ErrorWriter`) & OpenAPI 3.1 generators (with Golden tests), leaf-field governance/lineage auditor with baseline diff, breaking-change checker
-- `cmd/facet/` — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-exclude-pkg ...] [-against ...] [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI
-- `examples/quickstart/` — Level 1 runnable demo using `-client minimal` (zero `facet/pkg/*` or `connectrpc.com/connect` imports, custom `Authenticator`, `HasScope`, and `ErrorWriter`)
-- `pkg/authz/` — Thin Core gRPC Interceptor (Default-Deny, AI Policy, Context Witness Guard, `AuditSink`, pluggable `WithPrincipalExtractor`), `CapabilityServer`, `Authorizer`
+- `cmd/facet/` *(separate module)* — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-exclude-pkg ...] [-against ...] [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI (install via `go install github.com/xiangma9712/facet/cmd/facet@latest` once tagged)
+- `cmd/facet/internal/spec/`, `compiler/`, `codegen/`, `audit/`, `breaking/` — Spec parser, `.proto`/`.binpb` + `cel-go` compiler, Go (`connect` / `minimal` with `ErrorWriter`) & OpenAPI 3.1 generators (with Golden tests), leaf-field governance/lineage auditor with baseline diff, breaking-change checker
+- `pkg/authz/` — Transport-agnostic `Engine`, Connect Core Interceptor (Default-Deny, AI Policy, Context Witness Guard, `AuditSink`, pluggable `WithPrincipalExtractor`), `CapabilityServer`, `Authorizer`
+- `pkg/authz/grpc/` *(separate module)* — Standard `google.golang.org/grpc` unary server & client interceptors (`authzgrpc.NewUnaryServerInterceptor`, `NewUnaryServerInterceptorWithExtractor`, `NewUnaryClientInterceptor`)
 - `pkg/auth/` — *(Opt-in reference stack)* Zero-crypto-dep ES384 keys, 3h `RotatingKeyManager`, JWKS & `RemoteJWKSProvider`, `LocalTokenExchanger`, `Verifier`, `ChainAdapters`, RFC 9728 `ChallengeError`, one-time `SignedConfirmationTicket` + `NonceStore`
-- `pkg/auth/pqc/` — *(Opt-in PQC)* NIST FIPS 204 ML-DSA-65 (`cloudflare/circl`) registration package
+- `pkg/auth/pqc/` *(separate module, opt-in PQC)* — NIST FIPS 204 ML-DSA-65 (`cloudflare/circl`) registration package
 - `pkg/runtime/` — *(Opt-in helpers)* Native gRPC (`http.Protocols` / `h2c`), HTTP (`RequestAuthenticator`, `ValidationError`, sanitized errors), MCP JSON-RPC 2.0, `StepObserver`
 - `pkg/tracectx/` — *(Opt-in zero-dep)* W3C Trace Context (`traceparent`/`tracestate` + child spans)
-- `examples/commerce/` — Full Level 3 Commerce Core gRPC + Web BFF (ES384, validation, OpenAPI 3.1, `webcustom` Escape Hatch) + MCP Server (ML-DSA-65 PQC, `max_items`, one-time tickets) + E2E tests
+- `examples/` *(separate non-publishable module)*:
+  - `examples/quickstart/` — Level 1 runnable demo using `-client minimal` (zero `facet/pkg/*` or `connectrpc.com/connect` imports, custom `Authenticator`, `HasScope`, and `ErrorWriter`)
+  - `examples/commerce/` — Full Level 3 Commerce Core gRPC + Web BFF (ES384, validation, OpenAPI 3.1, `webcustom` Escape Hatch) + MCP Server (ML-DSA-65 PQC, `max_items`, one-time tickets) + E2E tests
 
 ---
 

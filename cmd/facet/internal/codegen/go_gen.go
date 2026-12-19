@@ -12,7 +12,7 @@ import (
 	"unicode"
 
 	celast "cel.dev/cel-go/common/ast"
-	"github.com/xiangma9712/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 

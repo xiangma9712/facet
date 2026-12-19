@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
 	authzv1 "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
-	"github.com/xiangma9712/facet/internal/compiler"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )

@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/xiangma9712/facet/internal/audit"
-	"github.com/xiangma9712/facet/internal/breaking"
-	"github.com/xiangma9712/facet/internal/codegen"
-	"github.com/xiangma9712/facet/internal/compiler"
-	"github.com/xiangma9712/facet/internal/spec"
+	"github.com/xiangma9712/facet/cmd/facet/internal/audit"
+	"github.com/xiangma9712/facet/cmd/facet/internal/breaking"
+	"github.com/xiangma9712/facet/cmd/facet/internal/codegen"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 

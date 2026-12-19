@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiangma9712/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
 	"gopkg.in/yaml.v3"
 )
 

@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/xiangma9712/facet/internal/breaking"
-	"github.com/xiangma9712/facet/internal/compiler"
-	"github.com/xiangma9712/facet/internal/spec"
+	"github.com/xiangma9712/facet/cmd/facet/internal/breaking"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 )
 
 func TestBreakingChanges(t *testing.T) {
-	files, err := compiler.LoadProtoFiles(context.Background(), filepath.Join("..", "..", "proto"))
+	files, err := compiler.LoadProtoFiles(context.Background(), filepath.Join("..", "..", "..", "..", "proto"))
 	if err != nil {
 		t.Fatal(err)
 	}

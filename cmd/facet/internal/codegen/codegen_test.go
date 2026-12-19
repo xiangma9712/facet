@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiangma9712/facet/internal/codegen"
-	"github.com/xiangma9712/facet/internal/compiler"
-	"github.com/xiangma9712/facet/internal/spec"
+	"github.com/xiangma9712/facet/cmd/facet/internal/codegen"
+	"github.com/xiangma9712/facet/cmd/facet/internal/compiler"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -20,7 +20,7 @@ import (
 
 func TestGoldenGeneratedFiles(t *testing.T) {
 	ctx := context.Background()
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	protoDir := filepath.Join(root, "proto")
 
 	files, err := compiler.LoadProtoSource(ctx, protoDir)
@@ -90,7 +90,7 @@ func TestGoldenGeneratedFiles(t *testing.T) {
 
 func TestLoadProtoSourceFromBinpb(t *testing.T) {
 	ctx := context.Background()
-	root := filepath.Join("..", "..")
+	root := filepath.Join("..", "..", "..", "..")
 	files, err := compiler.LoadProtoFiles(ctx, filepath.Join(root, "proto"))
 	if err != nil {
 		t.Fatalf("LoadProtoFiles: %v", err)
@@ -125,7 +125,7 @@ func TestLoadProtoSourceFromBinpb(t *testing.T) {
 
 func TestGenerateGoMinimalZeroFacetRuntimeDeps(t *testing.T) {
 	ctx := t.Context()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatalf("abs root: %v", err)
 	}
@@ -139,9 +139,16 @@ func TestGenerateGoMinimalZeroFacetRuntimeDeps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmpMod, "go.mod"), []byte(goMod), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	// Copy parent go.sum so offline builds resolve transitive dependencies cleanly.
-	if sumBytes, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil { //nolint:gosec // G304: test reads repo's own go.sum
-		if err := os.WriteFile(filepath.Join(tmpMod, "go.sum"), sumBytes, 0o600); err != nil { //nolint:gosec // G703: writes fixed filename into t.TempDir()
+	// Copy parent and examples go.sum so offline builds resolve transitive dependencies cleanly.
+	var combinedSum []byte
+	for _, sumPath := range []string{filepath.Join(root, "go.sum"), filepath.Join(root, "examples", "go.sum")} {
+		if sumBytes, err := os.ReadFile(sumPath); err == nil { //nolint:gosec // G304: test reads repo's own go.sum
+			combinedSum = append(combinedSum, sumBytes...)
+			combinedSum = append(combinedSum, '\n')
+		}
+	}
+	if len(combinedSum) > 0 {
+		if err := os.WriteFile(filepath.Join(tmpMod, "go.sum"), combinedSum, 0o600); err != nil { //nolint:gosec // G703: writes fixed filename into t.TempDir()
 			t.Fatalf("write go.sum: %v", err)
 		}
 	}
@@ -187,6 +194,7 @@ func TestGenerateGoMinimalZeroFacetRuntimeDeps(t *testing.T) {
 
 	cmd := exec.CommandContext(ctx, "go", "build", "-mod=mod", "./...")
 	cmd.Dir = tmpMod
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("minimal generated packages failed to compile: %v\n%s", err, string(out))
 	}

@@ -4,8 +4,8 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
+	"github.com/xiangma9712/facet/cmd/facet/internal/spec"
 	authzv1 "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
-	"github.com/xiangma9712/facet/internal/spec"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
