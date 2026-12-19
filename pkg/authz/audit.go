@@ -10,9 +10,11 @@ import (
 // AuditEvent captures a uniform, cross-surface audit record emitted by the Core Interceptor
 // for every RPC invocation (both allowed and denied).
 type AuditEvent struct {
-	Timestamp time.Time      `json:"timestamp"`
-	RequestID string         `json:"request_id,omitempty"`
-	Procedure string         `json:"procedure"`
+	Timestamp    time.Time      `json:"timestamp"`
+	TraceID      string         `json:"trace_id,omitempty"`
+	SpanID       string         `json:"span_id,omitempty"`
+	ParentSpanID string         `json:"parent_span_id,omitempty"`
+	Procedure    string         `json:"procedure"`
 	Surface   auth.Surface   `json:"surface,omitempty"`
 	Subject   string         `json:"subject,omitempty"`
 	ActorID   string         `json:"actor_id,omitempty"`

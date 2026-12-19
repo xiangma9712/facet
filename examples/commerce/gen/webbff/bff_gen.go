@@ -299,10 +299,10 @@ func (b *BFF) GetMe(ctx context.Context, in GetMeInput) (GetMeOutput, error) {
 	return b.Custom.GetMe(ctx, b.Clients, in)
 }
 
-// RegisterHTTP mounts all compiled HTTP routes with automatic Request-ID, Token Exchange, Query/Header binding, and sanitized errors.
+// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, and sanitized errors.
 func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orders", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
 		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
@@ -327,7 +327,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("GET /api/orders/{order_id}", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
 		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
@@ -346,7 +346,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST /api/orders/{order_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
 		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
@@ -368,7 +368,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST /api/orders/bulk-cancel", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
 		ctx, _, err = runtime.ExchangeRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
@@ -387,7 +387,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var in GetStatusInput
 		out, err := b.GetStatus(ctx, in)
 		if err != nil {
@@ -397,7 +397,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 		runtime.WriteJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
-		ctx, _ := runtime.EnsureRequestID(w, r)
+		ctx, _ := runtime.StartHTTPTrace(w, r)
 		var err error
 		ctx, _, err = runtime.ExchangeOptionalRequestContext(ctx, r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {

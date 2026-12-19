@@ -174,30 +174,34 @@ func main() {
 	defer mcpSrv.Close()
 
 	fmt.Println("=== 1. Web BFF (ES384 -> gRPC Core): GET /api/orders?status=CONFIRMED&limit=1 ===")
-	doHTTP(http.MethodGet, webSrv.URL+"/api/orders?status=CONFIRMED&limit=1", "Bearer alice-web-token", "")
+	doHTTP(http.MethodGet, webSrv.URL+"/api/orders?status=CONFIRMED&limit=1", "Bearer alice-web-token", "", "")
 
-	fmt.Println("\n=== 2. Web BFF (ES384 -> gRPC Core + CapabilityService gRPC): GET /api/orders/ord_1 ===")
-	doHTTP(http.MethodGet, webSrv.URL+"/api/orders/ord_1", "Bearer alice-web-token", "")
+	fmt.Println("\n=== 2. Web BFF (ES384 -> gRPC Core + CapabilityService gRPC): GET /api/orders/ord_1 (with incoming W3C traceparent) ===")
+	doHTTP(http.MethodGet, webSrv.URL+"/api/orders/ord_1", "Bearer alice-web-token", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "")
 
 	fmt.Println("\n=== 3. MCP Server (ML-DSA-65 PQC -> gRPC Core): list_orders (max_items=2 token cap) ===")
-	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_orders","arguments":{"status":""}}}`)
+	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_orders","arguments":{"status":""}}}`)
 
 	fmt.Println("\n=== 4. MCP Server: cancel_order WITHOUT confirmation -> Structured Recovery Hint ===")
-	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"changed mind"}}}`)
+	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", "", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"changed mind"}}}`)
 
 	fmt.Println("\n=== 5. MCP Server: cancel_order WITH valid ES384 SignedConfirmationTicket ===")
 	ticket, err := auth.MintConfirmationTicket(confirmKeys, "user:alice", "cancel_order", json.RawMessage(`{"order_id":"ord_1","reason":"changed mind"}`), time.Minute)
 	must(err)
-	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"changed mind"},"_meta":{"confirmation_token":%q}}}`, ticket))
+	doHTTP(http.MethodPost, mcpSrv.URL, "Bearer mcp-alice-1", "", fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"changed mind"},"_meta":{"confirmation_token":%q}}}`, ticket))
 
 	fmt.Printf("\n=== 6. Core Audit Trail (%d cross-surface gRPC decisions recorded) ===\n", len(auditLog))
 	for _, evt := range auditLog {
-		fmt.Printf("  [%s] surface=%-4s sub=%-10s actor=%-20s allowed=%-5v proc=%s req=%s\n",
-			evt.Timestamp.Format("15:04:05"), evt.Surface, evt.Subject, evt.ActorID, evt.Allowed, evt.Procedure, evt.RequestID)
+		traceShort := evt.TraceID
+		if len(traceShort) > 8 {
+			traceShort = traceShort[:8]
+		}
+		fmt.Printf("  [%s] surface=%-4s sub=%-10s actor=%-20s allowed=%-5v proc=%s trace=%s span=%s parent=%s\n",
+			evt.Timestamp.Format("15:04:05"), evt.Surface, evt.Subject, evt.ActorID, evt.Allowed, evt.Procedure, traceShort, evt.SpanID, evt.ParentSpanID)
 	}
 }
 
-func doHTTP(method, url, authzHdr, body string) {
+func doHTTP(method, url, authzHdr, traceparent, body string) {
 	req, err := http.NewRequest(method, url, bytes.NewBufferString(body))
 	must(err)
 	if body != "" {
@@ -205,6 +209,9 @@ func doHTTP(method, url, authzHdr, body string) {
 	}
 	if authzHdr != "" {
 		req.Header.Set("Authorization", authzHdr)
+	}
+	if traceparent != "" {
+		req.Header.Set("traceparent", traceparent)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	must(err)
@@ -216,7 +223,7 @@ func doHTTP(method, url, authzHdr, body string) {
 	}
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, raw, "", "  ") == nil {
-		fmt.Printf("HTTP %d (X-Request-Id: %s)\n%s\n", resp.StatusCode, resp.Header.Get("X-Request-Id"), pretty.String())
+		fmt.Printf("HTTP %d (traceparent: %s)\n%s\n", resp.StatusCode, resp.Header.Get("traceparent"), pretty.String())
 	} else {
 		fmt.Printf("HTTP %d\n%s\n", resp.StatusCode, string(raw))
 	}

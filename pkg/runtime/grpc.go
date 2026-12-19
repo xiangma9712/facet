@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/xiangma9712/facet/pkg/auth"
+	"github.com/xiangma9712/facet/pkg/tracectx"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 )
@@ -34,23 +35,22 @@ func NewH2CClient() *http.Client {
 }
 
 // NewGRPCClientOptions returns standard Connect client options configured for native gRPC
-// framing (`application/grpc`), automatic short-lived internal token propagation, and X-Request-Id forwarding.
+// framing (`application/grpc`), automatic short-lived internal token propagation, and W3C Trace Context propagation.
 func NewGRPCClientOptions() []connect.ClientOption {
 	return []connect.ClientOption{
 		connect.WithGRPC(),
 		connect.WithInterceptors(
 			auth.NewOutboundTokenInterceptor(),
-			newRequestIDOutboundInterceptor(),
+			newTraceContextOutboundInterceptor(),
 		),
 	}
 }
 
-func newRequestIDOutboundInterceptor() connect.UnaryInterceptorFunc {
+func newTraceContextOutboundInterceptor() connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if reqID := RequestIDFromContext(ctx); reqID != "" {
-				req.Header().Set("X-Request-Id", reqID)
-			}
+			ctx, _ = tracectx.StartSpan(ctx)
+			tracectx.InjectHeaders(ctx, req.Header())
 			return next(ctx, req)
 		}
 	}

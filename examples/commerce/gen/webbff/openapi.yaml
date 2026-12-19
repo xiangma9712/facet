@@ -46,7 +46,9 @@ components:
                             type: string
                         message:
                             type: string
-                        request_id:
+                        span_id:
+                            type: string
+                        trace_id:
                             type: string
                     required:
                         - code
@@ -161,7 +163,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security:
                 - {}
                 - bearerAuth: []
@@ -209,7 +211,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security:
                 - bearerAuth: []
             summary: List viewer's orders with optional status filter and cursor pagination
@@ -246,7 +248,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security:
                 - bearerAuth: []
             summary: Fetch order, customer, shipping status, and UI action capabilities in a single round-trip
@@ -289,7 +291,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security:
                 - bearerAuth: []
             summary: Cancel an order from the web UI
@@ -326,7 +328,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security:
                 - bearerAuth: []
             summary: Cancel multiple orders with per-order partial failure reporting
@@ -345,6 +347,6 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Internal Server Error (sanitized with request_id)
+                    description: Internal Server Error (sanitized with trace_id/span_id)
             security: []
             summary: Public health/status endpoint

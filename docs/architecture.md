@@ -38,8 +38,9 @@ Core evaluates every request as an intersection:
 $$\text{Allowed} = \text{TokenScope}(\text{scopes}, \text{action}) \;\land\; \text{ResourceAuthz}(\text{sub}, \text{tenant}, \text{action}, \text{resource}) \;\land\; \text{ActorPolicy}(\text{act}, \text{assurance})$$
 
 - **Default-Deny**: Any Core RPC missing `(facet.authz.v1.rule)` is rejected.
-- **Context Witness Guard**: For RPCs with `RESOURCE_CHECK_REQUIRED`, the Core Interceptor injects a mutable witness into `ctx`. If the handler returns without calling `authz.Require(ctx, ...)`, the interceptor discards the response and returns `CodeInternal` (which BFFs sanitize to a safe message + `request_id`).
-- **Uniform Audit Trail**: `authz.WithAuditSink(...)` records every allow/deny decision with `Surface`, `Subject`, `ActorID`, `ActorKind`, `TenantID`, `TokenID`, `RequestID`, `Procedure`, and latency.
+- **Context Witness Guard**: For RPCs with `RESOURCE_CHECK_REQUIRED`, the Core Interceptor injects a mutable witness into `ctx`. If the handler returns without calling `authz.Require(ctx, ...)`, the interceptor discards the response and returns `CodeInternal` (which BFFs sanitize to a safe message + `trace_id`/`span_id`).
+- **Native W3C Trace Context (zero OTel dependency)**: `pkg/tracectx` handles `traceparent` / `tracestate` and parent/child `span_id` propagation out of the box across HTTP/MCP edges, parallel BFF→Core gRPC calls, and Core handlers — remaining 100% wire-compatible if you later opt in to OpenTelemetry.
+- **Uniform Audit Trail**: `authz.WithAuditSink(...)` records every allow/deny decision with `Surface`, `Subject`, `ActorID`, `ActorKind`, `TenantID`, `TokenID`, `TraceID`, `SpanID`, `ParentSpanID`, `Procedure`, and latency.
 
 ---
 

@@ -11,6 +11,7 @@ import (
 	"connectrpc.com/connect"
 	authzv1 "github.com/xiangma9712/facet/gen/proto/facet/authz/v1"
 	"github.com/xiangma9712/facet/pkg/auth"
+	"github.com/xiangma9712/facet/pkg/tracectx"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -98,7 +99,7 @@ func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			start := time.Now()
 			procedure := req.Spec().Procedure
-			reqID := req.Header().Get("X-Request-Id")
+			ctx, spanCtx := tracectx.ExtractHeaders(ctx, req.Header())
 
 			var principal *auth.Principal
 			record := func(err error) {
@@ -106,11 +107,13 @@ func NewCoreInterceptor(verifier *auth.Verifier, authorizer Authorizer, resolver
 					return
 				}
 				evt := AuditEvent{
-					Timestamp: start.UTC(),
-					RequestID: reqID,
-					Procedure: procedure,
-					Allowed:   err == nil,
-					Duration:  time.Since(start),
+					Timestamp:    start.UTC(),
+					TraceID:      spanCtx.TraceID,
+					SpanID:       spanCtx.SpanID,
+					ParentSpanID: spanCtx.ParentSpanID,
+					Procedure:    procedure,
+					Allowed:      err == nil,
+					Duration:     time.Since(start),
 				}
 				if principal != nil {
 					evt.Surface = principal.Surface

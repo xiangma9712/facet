@@ -420,7 +420,7 @@ func castToProtoFieldType(fd protoreflect.FieldDescriptor, exprGo string) string
 }
 
 func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
-	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Request-ID, Token Exchange, Query/Header binding, and sanitized errors.\n")
+	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic W3C Trace Context, Token Exchange, Query/Header binding, and sanitized errors.\n")
 	buf.WriteString("func (b *BFF) RegisterHTTP(mux *http.ServeMux) {\n")
 	for _, op := range cs.Operations {
 		opPascal := goExported(op.Spec.Name)
@@ -429,7 +429,7 @@ func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		pathParams := extractPathParams(op.Spec.HTTP.Path)
 
 		fmt.Fprintf(buf, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", pattern)
-		fmt.Fprintf(buf, "\t\tctx, _ := runtime.EnsureRequestID(w, r)\n")
+		fmt.Fprintf(buf, "\t\tctx, _ := runtime.StartHTTPTrace(w, r)\n")
 		switch op.AuthMode {
 		case "public":
 			// no edge auth

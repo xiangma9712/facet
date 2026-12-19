@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/xiangma9712/facet/pkg/auth"
+	"github.com/xiangma9712/facet/pkg/tracectx"
 )
 
 // MCPToolAnnotations describes MCP tool behavioral hints for AI agents and clients.
@@ -148,7 +149,7 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		ctx, reqID := EnsureRequestID(w, r)
+		ctx, sc := StartHTTPTrace(w, r)
 		authCtx, err := s.authenticateToolCall(r.WithContext(ctx), tool, params)
 		if err != nil {
 			if isToolError(err) {
@@ -157,7 +158,8 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"tool":                  tool.Name,
 					"requires_confirmation": true,
 					"message":               err.Error(),
-					"request_id":            reqID,
+					"trace_id":              sc.TraceID,
+					"span_id":               sc.SpanID,
 				}
 				WriteJSON(w, http.StatusOK, jsonRPCResponse{
 					JSONRPC: "2.0",
@@ -179,7 +181,7 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		out, err := tool.Handler(authCtx, params.Arguments)
 		if err != nil {
-			msg, hint := sanitizeMCPError(tool, params.Arguments, reqID, err)
+			msg, hint := sanitizeMCPError(tool, params.Arguments, sc, err)
 			WriteJSON(w, http.StatusOK, jsonRPCResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
@@ -280,10 +282,11 @@ func (s *MCPServer) authenticateToolCall(r *http.Request, tool MCPTool, params m
 	return ctx, nil
 }
 
-func sanitizeMCPError(tool MCPTool, rawArgs json.RawMessage, reqID string, err error) (string, map[string]any) {
+func sanitizeMCPError(tool MCPTool, rawArgs json.RawMessage, sc tracectx.SpanContext, err error) (string, map[string]any) {
 	hint := map[string]any{
-		"tool":       tool.Name,
-		"request_id": reqID,
+		"tool":     tool.Name,
+		"trace_id": sc.TraceID,
+		"span_id":  sc.SpanID,
 	}
 	code := connect.CodeOf(err)
 	hint["error_code"] = code.String()

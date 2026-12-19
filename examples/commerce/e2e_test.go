@@ -24,6 +24,7 @@ import (
 	"github.com/xiangma9712/facet/pkg/auth"
 	"github.com/xiangma9712/facet/pkg/authz"
 	"github.com/xiangma9712/facet/pkg/runtime"
+	"github.com/xiangma9712/facet/pkg/tracectx"
 )
 
 type testStack struct {
@@ -237,8 +238,12 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 	st := newTestStack(t)
 	defer st.cleanup()
 
+	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const incomingSpanID = "00f067aa0ba902b7"
 	req, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req.Header.Set("Cookie", "session=alice-session")
+	req.Header.Set(tracectx.TraceparentHeader, "00-"+incomingTraceID+"-"+incomingSpanID+"-01")
+	req.Header.Set(tracectx.TracestateHeader, "facet=demo")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -248,8 +253,19 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(raw))
 	}
-	if resp.Header.Get("X-Request-Id") == "" {
-		t.Fatal("expected X-Request-Id header on response")
+	respTP := resp.Header.Get(tracectx.TraceparentHeader)
+	respSC, ok := tracectx.ParseTraceparent(respTP)
+	if !ok {
+		t.Fatalf("expected valid W3C traceparent header on response, got %q", respTP)
+	}
+	if respSC.TraceID != incomingTraceID {
+		t.Fatalf("expected response trace_id %s, got %s", incomingTraceID, respSC.TraceID)
+	}
+	if respSC.SpanID == incomingSpanID {
+		t.Fatalf("expected response span_id to be a fresh child span, got %s", respSC.SpanID)
+	}
+	if resp.Header.Get(tracectx.TracestateHeader) != "facet=demo" {
+		t.Fatalf("expected tracestate preserved on response, got %q", resp.Header.Get(tracectx.TracestateHeader))
 	}
 	if strings.Contains(string(raw), "internal_margin_bps") || strings.Contains(string(raw), "ssn") {
 		t.Fatalf("internal fields leaked to web response: %s", string(raw))
@@ -269,18 +285,25 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 	}
 
 	// Verify AuditSink captured all 4 gRPC calls (GetOrder, GetShippingStatus, GetCustomer, EvaluateCapabilities)
-	// with matching RequestID and SurfaceWeb!
+	// with matching W3C TraceID, 4 distinct child SpanIDs, non-empty ParentSpanIDs, and SurfaceWeb!
 	st.auditMu.Lock()
 	evts := append([]authz.AuditEvent(nil), st.auditEvents...)
 	st.auditMu.Unlock()
 	if len(evts) != 4 {
 		t.Fatalf("expected 4 audit events (including remote CapabilityService gRPC), got %d", len(evts))
 	}
-	reqID := resp.Header.Get("X-Request-Id")
+	seenSpans := make(map[string]bool, len(evts))
 	for _, e := range evts {
-		if e.Surface != auth.SurfaceWeb || e.Subject != "user:alice" || e.RequestID != reqID || !e.Allowed {
+		if e.Surface != auth.SurfaceWeb || e.Subject != "user:alice" || e.TraceID != incomingTraceID || !e.Allowed {
 			t.Fatalf("unexpected audit event: %+v", e)
 		}
+		if e.SpanID == "" || e.ParentSpanID == "" {
+			t.Fatalf("expected non-empty span_id and parent_span_id on audit event: %+v", e)
+		}
+		if seenSpans[e.SpanID] {
+			t.Fatalf("expected distinct span_id per Core gRPC call, duplicate %s in %+v", e.SpanID, evts)
+		}
+		seenSpans[e.SpanID] = true
 	}
 
 	// Without pii:read, customer_email is redacted automatically.
@@ -398,8 +421,8 @@ func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 	if strings.Contains(string(raw6), "witness") {
 		t.Fatalf("internal witness error leaked to HTTP client: %s", string(raw6))
 	}
-	if !strings.Contains(string(raw6), `"internal server error"`) || !strings.Contains(string(raw6), `"request_id"`) {
-		t.Fatalf("expected sanitized error with request_id, got: %s", string(raw6))
+	if !strings.Contains(string(raw6), `"internal server error"`) || !strings.Contains(string(raw6), `"trace_id"`) || !strings.Contains(string(raw6), `"span_id"`) {
+		t.Fatalf("expected sanitized error with trace_id and span_id, got: %s", string(raw6))
 	}
 }
 
@@ -436,8 +459,8 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 
 	// 3. cancel_order WITHOUT confirmation ticket returns structured recovery hint!
 	_, res2 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"test"}}}`)
-	if !strings.Contains(res2, `"isError":true`) || !strings.Contains(res2, `"error_code":"confirmation_required"`) || !strings.Contains(res2, `"requires_confirmation":true`) {
-		t.Fatalf("expected structured confirmation_required hint, got: %s", res2)
+	if !strings.Contains(res2, `"isError":true`) || !strings.Contains(res2, `"error_code":"confirmation_required"`) || !strings.Contains(res2, `"requires_confirmation":true`) || !strings.Contains(res2, `"trace_id"`) || !strings.Contains(res2, `"span_id"`) {
+		t.Fatalf("expected structured confirmation_required hint with trace_id/span_id, got: %s", res2)
 	}
 
 	// 4. cancel_order WITH TAMPERED confirmation ticket (signed for ord_1, replayed for ord_2) is rejected!

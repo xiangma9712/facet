@@ -2,8 +2,6 @@ package runtime
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,32 +9,19 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/xiangma9712/facet/pkg/auth"
+	"github.com/xiangma9712/facet/pkg/tracectx"
 )
 
-type requestIDKey struct{}
-
-// ContextWithRequestID attaches a request correlation ID to ctx.
-func ContextWithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, requestIDKey{}, id)
-}
-
-// RequestIDFromContext retrieves the request correlation ID from ctx.
-func RequestIDFromContext(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDKey{}).(string)
-	return id
-}
-
-// EnsureRequestID reuses X-Request-Id from the incoming HTTP request or generates a fresh one,
-// attaches it to ctx, and echoes it on the HTTP response header.
-func EnsureRequestID(w http.ResponseWriter, r *http.Request) (context.Context, string) {
-	id := r.Header.Get("X-Request-Id")
-	if id == "" {
-		buf := make([]byte, 8)
-		_, _ = rand.Read(buf)
-		id = "req_" + hex.EncodeToString(buf)
+// StartHTTPTrace extracts incoming W3C traceparent/tracestate headers, starts a child span
+// (or a fresh root span if none was provided), and writes the resulting traceparent/tracestate
+// headers back onto the HTTP response.
+func StartHTTPTrace(w http.ResponseWriter, r *http.Request) (context.Context, tracectx.SpanContext) {
+	ctx, sc := tracectx.ExtractHeaders(r.Context(), r.Header)
+	w.Header().Set(tracectx.TraceparentHeader, sc.Traceparent())
+	if sc.TraceState != "" {
+		w.Header().Set(tracectx.TracestateHeader, sc.TraceState)
 	}
-	w.Header().Set("X-Request-Id", id)
-	return ContextWithRequestID(r.Context(), id), id
+	return ctx, sc
 }
 
 // ExchangeRequestContext runs the Surface's AuthAdapter and TokenExchanger and returns a context
@@ -111,7 +96,7 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 
 // WriteError maps Connect/gRPC errors to sanitized HTTP JSON error responses.
 // Internal errors (CodeInternal / unknown errors) never leak raw implementation details
-// to external clients; instead they return a safe message paired with request_id.
+// to external clients; instead they return a safe message paired with W3C trace_id/span_id.
 func WriteError(w http.ResponseWriter, ctx context.Context, err error) {
 	status := http.StatusInternalServerError
 	code := "internal"
@@ -146,8 +131,9 @@ func WriteError(w http.ResponseWriter, ctx context.Context, err error) {
 		"code":    code,
 		"message": publicMsg,
 	}
-	if reqID := RequestIDFromContext(ctx); reqID != "" {
-		payload["request_id"] = reqID
+	if sc, ok := tracectx.FromContext(ctx); ok {
+		payload["trace_id"] = sc.TraceID
+		payload["span_id"] = sc.SpanID
 	}
 	WriteJSON(w, status, map[string]any{"error": payload})
 }

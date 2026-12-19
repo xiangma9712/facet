@@ -24,9 +24,10 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 				"error": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"code":       map[string]any{"type": "string"},
-						"message":    map[string]any{"type": "string"},
-						"request_id": map[string]any{"type": "string"},
+						"code":     map[string]any{"type": "string"},
+						"message":  map[string]any{"type": "string"},
+						"trace_id": map[string]any{"type": "string"},
+						"span_id":  map[string]any{"type": "string"},
 					},
 					"required": []string{"code", "message"},
 				},
@@ -131,7 +132,7 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 				},
 			},
 			"500": map[string]any{
-				"description": "Internal Server Error (sanitized with request_id)",
+				"description": "Internal Server Error (sanitized with trace_id/span_id)",
 				"content": map[string]any{
 					"application/json": map[string]any{
 						"schema": map[string]any{"$ref": "#/components/schemas/ErrorResponse"},
