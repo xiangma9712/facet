@@ -18,6 +18,7 @@ import (
 // GenerateGo renders a reflection-free, idiomatic Go BFF package from a CompiledSurface IR.
 func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	var body bytes.Buffer
+	usesErrors := cs.HasCustom
 	usesTime := false
 	usesErrgroup := false
 	usesAuthz := false
@@ -28,6 +29,9 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	usesRuntime := false
 
 	for _, op := range cs.Operations {
+		if op.IsCustom {
+			continue
+		}
 		for _, w := range op.Waves {
 			if len(w) > 1 {
 				usesErrgroup = true
@@ -84,7 +88,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	}
 	body.WriteString("}\n}\n\n")
 
-	// Clients & BFF struct.
+	// Clients struct.
 	body.WriteString("// Clients holds typed Connect clients for the Core services invoked by this surface.\n")
 	body.WriteString("type Clients struct {\n")
 	for _, svc := range cs.Services {
@@ -95,18 +99,44 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	}
 	body.WriteString("}\n\n")
 
+	// CustomHandlers Escape Hatch interface (emitted when any operation sets handler: custom).
+	if cs.HasCustom {
+		body.WriteString("// CustomHandlers is the Escape Hatch interface implemented by application Go code\n")
+		body.WriteString("// for operations marked `handler: custom` in the Surface Spec.\n")
+		body.WriteString("// Routing, Token Exchange, Confirmation verification, and JSON/MCP wiring remain handled by Facet.\n")
+		body.WriteString("type CustomHandlers interface {\n")
+		for _, op := range cs.Operations {
+			if !op.IsCustom {
+				continue
+			}
+			opPascal := goExported(op.Spec.Name)
+			fmt.Fprintf(&body, "\t%s(ctx context.Context, clients Clients, in %sInput) (%sOutput, error)\n", opPascal, opPascal, opPascal)
+		}
+		body.WriteString("}\n\n")
+	}
+
+	// BFF struct & constructor.
 	fmt.Fprintf(&body, "// BFF is the generated %q surface server.\n", cs.Spec.Surface)
 	body.WriteString("type BFF struct {\n")
 	body.WriteString("\tClients   Clients\n")
 	body.WriteString("\tAdapter   auth.AuthAdapter\n")
 	body.WriteString("\tExchanger auth.TokenExchanger\n")
+	if cs.HasCustom {
+		body.WriteString("\tCustom    CustomHandlers\n")
+	}
 	body.WriteString("}\n\n")
 
-	body.WriteString("func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {\n")
-	body.WriteString("\treturn &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger}\n")
-	body.WriteString("}\n\n")
+	if cs.HasCustom {
+		body.WriteString("func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger, custom CustomHandlers) *BFF {\n")
+		body.WriteString("\treturn &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger, Custom: custom}\n")
+		body.WriteString("}\n\n")
+	} else {
+		body.WriteString("func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {\n")
+		body.WriteString("\treturn &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger}\n")
+		body.WriteString("}\n\n")
+	}
 
-	// Emit Named Views + projection helpers.
+	// Emit Named Views + exported projection helpers (so custom handlers can reuse Views too!).
 	viewNames := make([]string, 0, len(cs.Views))
 	for name := range cs.Views {
 		viewNames = append(viewNames, name)
@@ -120,7 +150,8 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		}
 		body.WriteString("}\n\n")
 
-		fmt.Fprintf(&body, "func project%s(src *%s.%s) %s {\n", v.Name, v.GoPkgAlias, v.SourceMessage.Name(), v.Name)
+		fmt.Fprintf(&body, "// Project%s maps a Core %s proto message into the whitelisted %s view.\n", v.Name, v.SourceMessage.Name(), v.Name)
+		fmt.Fprintf(&body, "func Project%s(src *%s.%s) %s {\n", v.Name, v.GoPkgAlias, v.SourceMessage.Name(), v.Name)
 		fmt.Fprintf(&body, "\tif src == nil {\n\t\treturn %s{}\n\t}\n", v.Name)
 		fmt.Fprintf(&body, "\treturn %s{\n", v.Name)
 		for _, f := range v.Fields {
@@ -153,7 +184,16 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		}
 		body.WriteString("}\n\n")
 
-		// Operation execution method
+		// Escape Hatch custom operation delegates cleanly to b.Custom.
+		if op.IsCustom {
+			fmt.Fprintf(&body, "// %s delegates to CustomHandlers.%s (Escape Hatch).\n", opPascal, opPascal)
+			fmt.Fprintf(&body, "func (b *BFF) %s(ctx context.Context, in %sInput) (%sOutput, error) {\n", opPascal, opPascal, opPascal)
+			fmt.Fprintf(&body, "\tif b.Custom == nil {\n\t\treturn %sOutput{}, errors.New(\"custom handler not configured for %s\")\n\t}\n", opPascal, op.Spec.Name)
+			fmt.Fprintf(&body, "\treturn b.Custom.%s(ctx, b.Clients, in)\n}\n\n", opPascal)
+			continue
+		}
+
+		// Compiled DAG execution method.
 		fmt.Fprintf(&body, "// %s executes the compiled DAG for operation %q.\n", opPascal, op.Spec.Name)
 		fmt.Fprintf(&body, "func (b *BFF) %s(ctx context.Context, in %sInput) (%sOutput, error) {\n", opPascal, opPascal, opPascal)
 		needsPrincipal := false
@@ -206,7 +246,7 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 				if err != nil {
 					return nil, fmt.Errorf("op %q output %q from: %w", op.Spec.Name, out.Name, err)
 				}
-				rhs = fmt.Sprintf("project%s(%s)", out.ViewName, fromGo)
+				rhs = fmt.Sprintf("Project%s(%s)", out.ViewName, fromGo)
 			} else {
 				rhs, err = celToGo(out.ValueExpr.AST.NativeRep().Expr(), out.GoType)
 				if err != nil {
@@ -243,6 +283,9 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	file.WriteString("\t\"context\"\n")
 	if usesJSON {
 		file.WriteString("\t\"encoding/json\"\n")
+	}
+	if usesErrors {
+		file.WriteString("\t\"errors\"\n")
 	}
 	if usesHTTP {
 		file.WriteString("\t\"net/http\"\n")
@@ -347,9 +390,7 @@ func emitStepCall(buf *bytes.Buffer, st *compiler.CompiledStep, opPascal string,
 }
 
 func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
-	// Fix placeholder in non-errgroup returns first (actually let's handle cleanly by returning zero struct).
-	// Note: handled cleanly below via post-check.
-	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange.\n")
+	buf.WriteString("// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange and ChallengeError handling.\n")
 	buf.WriteString("func (b *BFF) RegisterHTTP(mux *http.ServeMux) {\n")
 	for _, op := range cs.Operations {
 		opPascal := goExported(op.Spec.Name)
@@ -357,8 +398,16 @@ func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		pathParams := extractPathParams(op.Spec.HTTP.Path)
 
 		fmt.Fprintf(buf, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", pattern)
-		fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
-		fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteJSON(w, http.StatusUnauthorized, map[string]string{\"error\": err.Error()})\n\t\t\treturn\n\t\t}\n")
+		switch op.AuthMode {
+		case "public":
+			fmt.Fprintf(buf, "\t\tctx := r.Context()\n")
+		case "optional":
+			fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeOptionalRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
+			fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteAuthError(w, err)\n\t\t\treturn\n\t\t}\n")
+		default:
+			fmt.Fprintf(buf, "\t\tctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})\n")
+			fmt.Fprintf(buf, "\t\tif err != nil {\n\t\t\truntime.WriteAuthError(w, err)\n\t\t\treturn\n\t\t}\n")
+		}
 		fmt.Fprintf(buf, "\t\tvar in %sInput\n", opPascal)
 		if strings.ToUpper(op.Spec.HTTP.Method) != httpMethodGet {
 			fmt.Fprintf(buf, "\t\tif r.Body != nil {\n\t\t\t_ = json.NewDecoder(r.Body).Decode(&in)\n\t\t}\n")
@@ -394,6 +443,7 @@ func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		fmt.Fprintf(buf, "\tsrv.RegisterTool(runtime.MCPTool{\n")
 		fmt.Fprintf(buf, "\t\tName:        %q,\n", op.Spec.Name)
 		fmt.Fprintf(buf, "\t\tDescription: %q,\n", op.Spec.Description)
+		fmt.Fprintf(buf, "\t\tAuthMode:    %q,\n", op.AuthMode)
 		fmt.Fprintf(buf, "\t\tAnnotations: runtime.MCPToolAnnotations{\n")
 		fmt.Fprintf(buf, "\t\t\tReadOnlyHint:    %v,\n", readOnly)
 		fmt.Fprintf(buf, "\t\t\tDestructiveHint: %v,\n", destructive)
@@ -405,7 +455,11 @@ func emitMCPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface) {
 		fmt.Fprintf(buf, "\t\t\t\"properties\": map[string]any{\n")
 		reqFields := make([]string, 0, len(op.Inputs))
 		for _, in := range op.Inputs {
-			fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": %q},\n", in.Name, in.JSONType)
+			if in.JSONType == "array" {
+				fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": \"array\", \"items\": map[string]any{\"type\": %q}},\n", in.Name, in.JSONItemsType)
+			} else {
+				fmt.Fprintf(buf, "\t\t\t\t%q: map[string]any{\"type\": %q},\n", in.Name, in.JSONType)
+			}
 			reqFields = append(reqFields, strconv.Quote(in.Name))
 		}
 		fmt.Fprintf(buf, "\t\t\t},\n")
@@ -447,7 +501,6 @@ func celToGo(e celast.Expr, expectedGoType string) (string, error) {
 	case celast.SelectKind:
 		sel := e.AsSelect()
 		if sel.IsTestOnly() {
-			// CEL `has(a.b.c)` macro -> nil-safe presence check.
 			chain, err := selectChain(sel)
 			if err != nil {
 				return "", err
@@ -473,12 +526,17 @@ func celToGo(e celast.Expr, expectedGoType string) (string, error) {
 		call := e.AsCall()
 		fn := call.FunctionName()
 		if call.IsMemberFunction() {
-			if call.Target().Kind() == celast.IdentKind && call.Target().AsIdent() == "auth" && fn == "has_scope" && len(call.Args()) == 1 {
-				argGo, err := celToGo(call.Args()[0], "string")
-				if err != nil {
-					return "", err
+			if call.Target().Kind() == celast.IdentKind && call.Target().AsIdent() == "auth" {
+				if fn == "has_scope" && len(call.Args()) == 1 {
+					argGo, err := celToGo(call.Args()[0], "string")
+					if err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("principal.HasScope(%s)", argGo), nil
 				}
-				return fmt.Sprintf("principal.HasScope(%s)", argGo), nil
+				if fn == "is_authenticated" && len(call.Args()) == 0 {
+					return "(principal != nil)", nil
+				}
 			}
 			return "", fmt.Errorf("unsupported member call %q", fn)
 		}

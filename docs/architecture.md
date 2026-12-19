@@ -64,3 +64,19 @@ To eliminate the most dangerous class of backend bugs ("forgot to check ownershi
 2. The Core Interceptor attaches a mutable witness to `ctx`.
 3. Calling `authz.Require(ctx, resource, action)` executes the pluggable `Authorizer` and marks the witness satisfied.
 4. If the handler returns without error while the witness is still unchecked, the interceptor **discards the response and returns an internal error**.
+
+---
+
+## 5. Edge Auth Adapters & Cryptographic Confirmation
+
+- **`AuthAdapter` (`*http.Request`)**: Each surface plugs in its native authentication mechanism (Session Cookie, Mobile OIDC/DPoP, External API Key, MCP OAuth 2.1, or mTLS via `r.TLS`). Multiple schemes compose via `auth.ChainAdapters`.
+- **RFC 9728 Challenges**: Returning `*auth.ChallengeError` propagates `WWW-Authenticate` headers on HTTP `401`, enabling automatic OAuth 2.1 discovery for MCP clients.
+- **Cryptographic Confirmation (`ConfirmationVerifier`)**: Destructive MCP tools never trust agent self-assertion. `SignedConfirmationTicket` verifies an Ed25519-signed host/IdP ticket bound to `(subject, tool_name, sha256(canonical_args), exp)` before promoting `AssuranceUserConfirmed`.
+- **Per-Operation Auth Modes**: Operations support `auth: required | optional | public`. Compile-time checks prevent `public` operations from calling authenticated Core RPCs.
+
+---
+
+## 6. Escape Hatch (`handler: custom`)
+
+When an operation requires imperative logic beyond declarative DAG steps (e.g., partial-failure batch processing), set `handler: custom` in the Surface Spec. Facet generates a typed `CustomHandlers` interface and wires it into `NewBFF(...)` so routing, schemas, auth adapters, token exchange, and error handling remain uniform while the body is written in plain Go.
+

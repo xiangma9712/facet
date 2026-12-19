@@ -45,7 +45,8 @@ type OrderBrief struct {
 	TotalCents int64  `json:"total_cents"`
 }
 
-func projectOrderBrief(src *commercev1.Order) OrderBrief {
+// ProjectOrderBrief maps a Core Order proto message into the whitelisted OrderBrief view.
+func ProjectOrderBrief(src *commercev1.Order) OrderBrief {
 	if src == nil {
 		return OrderBrief{}
 	}
@@ -116,7 +117,7 @@ func (b *BFF) GetOrderOverview(ctx context.Context, in GetOrderOverviewInput) (G
 
 	var out GetOrderOverviewOutput
 	out.CustomerName = stepCustomer.GetCustomer().GetDisplayName()
-	out.Order = projectOrderBrief(stepOrder.GetOrder())
+	out.Order = ProjectOrderBrief(stepOrder.GetOrder())
 	out.ShippingState = func() string {
 		if stepShipping != nil && stepShipping.GetShipping() != nil {
 			return stepShipping.GetShipping().GetState()
@@ -151,7 +152,7 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 	stepRes = resp.Msg
 
 	var out CancelOrderOutput
-	out.Order = projectOrderBrief(stepRes.GetOrder())
+	out.Order = ProjectOrderBrief(stepRes.GetOrder())
 	return out, nil
 }
 
@@ -160,6 +161,7 @@ func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 	srv.RegisterTool(runtime.MCPTool{
 		Name:        "get_order_overview",
 		Description: "Get a concise summary of an order including customer display name and shipping status.",
+		AuthMode:    "required",
 		Annotations: runtime.MCPToolAnnotations{
 			ReadOnlyHint:    true,
 			DestructiveHint: false,
@@ -186,6 +188,7 @@ func (b *BFF) RegisterMCP(srv *runtime.MCPServer) {
 	srv.RegisterTool(runtime.MCPTool{
 		Name:        "cancel_order",
 		Description: "Cancel an existing order. Requires explicit user confirmation before execution.",
+		AuthMode:    "required",
 		Annotations: runtime.MCPToolAnnotations{
 			ReadOnlyHint:    false,
 			DestructiveHint: true,

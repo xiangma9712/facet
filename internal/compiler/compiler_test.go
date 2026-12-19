@@ -30,8 +30,11 @@ func TestCompileValidSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile web: %v", err)
 	}
-	if len(webCompiled.Operations) != 2 {
-		t.Fatalf("expected 2 operations, got %d", len(webCompiled.Operations))
+	if len(webCompiled.Operations) != 5 {
+		t.Fatalf("expected 5 operations, got %d", len(webCompiled.Operations))
+	}
+	if !webCompiled.HasCustom {
+		t.Fatalf("expected web surface to report HasCustom == true")
 	}
 	// get_order_page should partition into 2 parallel waves:
 	// Wave 0: [order, shipping], Wave 1: [customer, caps]
@@ -189,6 +192,27 @@ operations:
       status: "steps.res.order.status"
 `,
 			wantErr: "require_confirmation: true",
+		},
+		{
+			name: "public surface operation cannot call authenticated core rpc",
+			yaml: `
+version: v1
+surface: web
+transport: { type: http }
+auth: { scope_ceiling: ["orders:read"] }
+operations:
+  - name: public_order
+    auth: public
+    http: { method: GET, path: "/public/orders/{id}" }
+    input: { id: string }
+    steps:
+      - id: order
+        call: examples.commerce.v1.OrderService/GetOrder
+        with: { id: "input.id" }
+    output:
+      status: "steps.order.order.status"
+`,
+			wantErr: "public auth violation",
 		},
 	}
 

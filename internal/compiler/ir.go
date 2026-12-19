@@ -16,6 +16,7 @@ type CompiledSurface struct {
 	Views      map[string]*CompiledView
 	Operations []*CompiledOperation
 	Services   []*CompiledServiceRef
+	HasCustom  bool
 }
 
 // CompiledServiceRef tracks each distinct Core protobuf service called by this surface
@@ -46,9 +47,11 @@ type CompiledViewField struct {
 }
 
 type CompiledOperation struct {
-	Spec   spec.OperationSpec
-	Inputs []*CompiledInputField
-	Steps  map[string]*CompiledStep
+	Spec     spec.OperationSpec
+	AuthMode string // "required", "optional", or "public"
+	IsCustom bool
+	Inputs   []*CompiledInputField
+	Steps    map[string]*CompiledStep
 	// Waves groups steps into parallel execution waves computed via topological sort.
 	// Every step in Waves[i] depends only on inputs or steps in Waves[0..i-1].
 	Waves  [][]*CompiledStep
@@ -56,10 +59,11 @@ type CompiledOperation struct {
 }
 
 type CompiledInputField struct {
-	Name     string
-	SpecType string // "string", "int64", "bool", "double"
-	GoType   string
-	JSONType string
+	Name          string
+	SpecType      string // "string", "int64", "bool", "double", "string[]", "int64[]", etc.
+	GoType        string
+	JSONType      string
+	JSONItemsType string // populated when JSONType == "array"
 }
 
 type StepKind string
@@ -93,10 +97,10 @@ type CompiledOutputField struct {
 	JSONType   string
 	IsView     bool
 	ViewName   string
-	FromExpr   *CompiledExpr // populated when IsView == true
-	ValueExpr  *CompiledExpr // populated when IsView == false
+	FromExpr   *CompiledExpr // populated when IsView == true and !IsCustom
+	ValueExpr  *CompiledExpr // populated when IsView == false and !IsCustom
 	WhenExpr   *CompiledExpr // optional boolean guard expression (e.g. auth.has_scope('pii:read'))
-	IsNullable bool          // true when guarded by WhenExpr (omitempty pointer or empty zero)
+	IsNullable bool          // true when guarded by WhenExpr (omitempty pointer)
 }
 
 type CompiledExpr struct {

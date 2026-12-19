@@ -123,6 +123,9 @@ func CompileWithFiles(files *protoregistry.Files, s *spec.SurfaceSpec) (*Compile
 		if err != nil {
 			return nil, fmt.Errorf("operation %q: %w", op.Name, err)
 		}
+		if cop.IsCustom {
+			out.HasCustom = true
+		}
 		out.Operations = append(out.Operations, cop)
 	}
 
@@ -181,27 +184,65 @@ func compileOperation(
 	svcMap map[string]*CompiledServiceRef,
 	op spec.OperationSpec,
 ) (*CompiledOperation, error) {
+	authMode := op.Auth
+	if authMode == "" {
+		authMode = "required"
+	}
 	cop := &CompiledOperation{
-		Spec:  op,
-		Steps: make(map[string]*CompiledStep, len(op.Steps)),
+		Spec:     op,
+		AuthMode: authMode,
+		IsCustom: op.Handler == "custom",
+		Steps:    make(map[string]*CompiledStep, len(op.Steps)),
 	}
 
-	// Compile inputs.
+	// Compile inputs (supports scalars and primitive arrays like string[]).
 	for _, inName := range sortedKeys(op.Input) {
 		specType := op.Input[inName]
-		goType, jsonType, err := specPrimitiveTypes(specType)
+		goType, jsonType, itemsType, err := specValueTypes(specType)
 		if err != nil {
 			return nil, fmt.Errorf("input %q: %w", inName, err)
 		}
 		cop.Inputs = append(cop.Inputs, &CompiledInputField{
-			Name:     inName,
-			SpecType: specType,
-			GoType:   goType,
-			JSONType: jsonType,
+			Name:          inName,
+			SpecType:      specType,
+			GoType:        goType,
+			JSONType:      jsonType,
+			JSONItemsType: itemsType,
 		})
 	}
 
-	// Resolve steps & validate Core authz rules against surface ceiling / AI policy.
+	// Escape Hatch: custom Go handler skips DAG steps/CEL and declares typed Output directly.
+	if cop.IsCustom {
+		for _, outName := range sortedKeys(op.Output) {
+			ofs := op.Output[outName]
+			cof := &CompiledOutputField{Name: outName}
+			if ofs.View != "" {
+				cv, ok := views[ofs.View]
+				if !ok {
+					return nil, fmt.Errorf("output.%s: unknown view %q", outName, ofs.View)
+				}
+				cof.IsView = true
+				cof.ViewName = ofs.View
+				cof.GoType = cv.Name
+				cof.JSONType = "object"
+			} else {
+				typeSpec := ofs.Type
+				if typeSpec == "" {
+					typeSpec = ofs.Expr
+				}
+				goType, jsonType, _, err := specValueTypes(typeSpec)
+				if err != nil {
+					return nil, fmt.Errorf("output.%s: %w", outName, err)
+				}
+				cof.GoType = goType
+				cof.JSONType = jsonType
+			}
+			cop.Output = append(cop.Output, cof)
+		}
+		return cop, nil
+	}
+
+	// Resolve steps & validate Core authz rules against surface ceiling / AI policy / auth mode.
 	for _, st := range op.Steps {
 		cs := &CompiledStep{
 			ID:       st.ID,
@@ -216,6 +257,9 @@ func compileOperation(
 		}
 
 		if st.Capabilities != nil {
+			if authMode == "public" {
+				return nil, fmt.Errorf("step %q: public operation cannot evaluate authenticated capabilities", st.ID)
+			}
 			cs.Kind = StepKindCapabilities
 			cs.CapActions = append([]string(nil), st.Capabilities.Actions...)
 			if len(cs.CapActions) == 0 {
@@ -231,7 +275,7 @@ func compileOperation(
 			if err != nil {
 				return nil, fmt.Errorf("step %q (%s): %w", st.ID, st.Call, err)
 			}
-			if err := validateSurfaceAuthz(s, op, st.Call, rule); err != nil {
+			if err := validateSurfaceAuthz(s, op, authMode, st.Call, rule); err != nil {
 				return nil, fmt.Errorf("step %q (%s): %w", st.ID, st.Call, err)
 			}
 			cs.Method = md
@@ -356,12 +400,15 @@ func compileOperation(
 	return cop, nil
 }
 
-func validateSurfaceAuthz(s *spec.SurfaceSpec, op spec.OperationSpec, rpcCall string, rule *authzv1.AuthzRule) error {
+func validateSurfaceAuthz(s *spec.SurfaceSpec, op spec.OperationSpec, authMode string, rpcCall string, rule *authzv1.AuthzRule) error {
 	if rule == nil {
 		return fmt.Errorf("default-deny: Core RPC %s has no (facet.authz.v1.rule) option", rpcCall)
 	}
 	if rule.GetPublic() {
 		return nil
+	}
+	if authMode == "public" {
+		return fmt.Errorf("public auth violation: public operation %q cannot call authenticated Core RPC %s", op.Name, rpcCall)
 	}
 	if reqScope := rule.GetScope(); reqScope != "" && len(s.Auth.ScopeCeiling) > 0 {
 		if !slices.Contains(s.Auth.ScopeCeiling, reqScope) {
@@ -433,6 +480,12 @@ func buildCELEnv(files *protoregistry.Files, cop *CompiledOperation) (*cel.Env, 
 				cel.BoolType,
 			),
 		),
+		cel.Function("is_authenticated",
+			cel.MemberOverload("facet_auth_is_authenticated",
+				[]*cel.Type{authType},
+				cel.BoolType,
+			),
+		),
 	)
 }
 
@@ -441,14 +494,14 @@ func buildSynthDescriptor(files *protoregistry.Files, cop *CompiledOperation) (p
 
 	inputMsg := &descriptorpb.DescriptorProto{Name: proto.String("Input")}
 	for i, in := range cop.Inputs {
-		ft, err := specTypeToProtoFieldType(in.SpecType)
+		ft, label, err := specTypeToProtoFieldType(in.SpecType)
 		if err != nil {
 			return nil, err
 		}
 		inputMsg.Field = append(inputMsg.Field, &descriptorpb.FieldDescriptorProto{
 			Name:     proto.String(in.Name),
 			Number:   proto.Int32(int32(i + 1)),
-			Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+			Label:    label.Enum(),
 			Type:     ft.Enum(),
 			JsonName: proto.String(in.Name),
 		})
@@ -667,33 +720,45 @@ func goPackageFromFile(fd protoreflect.FileDescriptor) (importPath string, alias
 	return string(fd.Package()), pkg
 }
 
-func specPrimitiveTypes(t string) (goType, jsonType string, err error) {
+func specValueTypes(t string) (goType, jsonType, itemsType string, err error) {
+	if base, ok := strings.CutSuffix(t, "[]"); ok {
+		bGo, bJSON, _, err := specValueTypes(base)
+		if err != nil {
+			return "", "", "", fmt.Errorf("unsupported array type %q: %w", t, err)
+		}
+		return "[]" + bGo, "array", bJSON, nil
+	}
 	switch t {
 	case "string":
-		return "string", "string", nil
+		return "string", "string", "", nil
 	case "int64":
-		return "int64", "integer", nil
+		return "int64", "integer", "", nil
 	case "bool":
-		return "bool", "boolean", nil
+		return "bool", "boolean", "", nil
 	case "double":
-		return "float64", "number", nil
+		return "float64", "number", "", nil
 	default:
-		return "", "", fmt.Errorf("unsupported input type %q (expected string, int64, bool, double)", t)
+		return "", "", "", fmt.Errorf("unsupported type %q (expected string, int64, bool, double, or [] array)", t)
 	}
 }
 
-func specTypeToProtoFieldType(t string) (descriptorpb.FieldDescriptorProto_Type, error) {
+func specTypeToProtoFieldType(t string) (descriptorpb.FieldDescriptorProto_Type, descriptorpb.FieldDescriptorProto_Label, error) {
+	label := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL
+	if base, ok := strings.CutSuffix(t, "[]"); ok {
+		t = base
+		label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED
+	}
 	switch t {
 	case "string":
-		return descriptorpb.FieldDescriptorProto_TYPE_STRING, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_STRING, label, nil
 	case "int64":
-		return descriptorpb.FieldDescriptorProto_TYPE_INT64, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_INT64, label, nil
 	case "bool":
-		return descriptorpb.FieldDescriptorProto_TYPE_BOOL, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_BOOL, label, nil
 	case "double":
-		return descriptorpb.FieldDescriptorProto_TYPE_DOUBLE, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_DOUBLE, label, nil
 	default:
-		return 0, fmt.Errorf("unsupported input type %q", t)
+		return 0, 0, fmt.Errorf("unsupported input type %q", t)
 	}
 }
 

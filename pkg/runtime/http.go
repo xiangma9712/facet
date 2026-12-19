@@ -26,6 +26,57 @@ func ExchangeRequestContext(ctx context.Context, r *http.Request, adapter auth.A
 	return ctx, principal, nil
 }
 
+// ExchangeOptionalRequestContext attempts edge authentication for operations with auth: optional.
+// When no credentials are present (ErrNoCredentials / ErrUnauthenticated without a bad token),
+// it succeeds with a nil Principal. Invalid or expired credentials still fail with an error.
+func ExchangeOptionalRequestContext(ctx context.Context, r *http.Request, adapter auth.AuthAdapter, exchanger auth.TokenExchanger, opts auth.ExchangeOptions) (context.Context, *auth.Principal, error) {
+	if adapter == nil {
+		return ctx, nil, nil
+	}
+	id, err := adapter.Authenticate(ctx, r)
+	if err != nil {
+		var ce *auth.ChallengeError
+		if errors.Is(err, auth.ErrNoCredentials) || (errors.Is(err, auth.ErrUnauthenticated) && !errors.As(err, &ce)) {
+			return ctx, nil, nil
+		}
+		if errors.As(err, &ce) && errors.Is(ce.Err, auth.ErrUnauthenticated) && ce.Message == "authentication required" {
+			return ctx, nil, nil
+		}
+		return nil, nil, err
+	}
+	token, principal, err := exchanger.Exchange(id, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = auth.ContextWithPrincipal(ctx, principal)
+	ctx = auth.ContextWithRawToken(ctx, token)
+	return ctx, principal, nil
+}
+
+// WriteAuthError writes an HTTP authentication failure, emitting WWW-Authenticate
+// when err is or wraps an *auth.ChallengeError (e.g. MCP OAuth 2.1 / RFC 9728).
+func WriteAuthError(w http.ResponseWriter, err error) {
+	var ce *auth.ChallengeError
+	if errors.As(err, &ce) {
+		if ce.WWWAuthenticate != "" {
+			w.Header().Set("WWW-Authenticate", ce.WWWAuthenticate)
+		}
+		WriteJSON(w, ce.HTTPStatus(), map[string]any{
+			"error": map[string]any{
+				"code":    "unauthenticated",
+				"message": ce.Error(),
+			},
+		})
+		return
+	}
+	WriteJSON(w, http.StatusUnauthorized, map[string]any{
+		"error": map[string]any{
+			"code":    "unauthenticated",
+			"message": err.Error(),
+		},
+	})
+}
+
 // WriteJSON writes a JSON response with status code.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

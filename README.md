@@ -121,6 +121,20 @@ operations:
       shipping_state: "has(steps.shipping.shipping) ? steps.shipping.shipping.state : 'UNKNOWN'"
 ```
 
+### 3. Escape Hatch (`handler: custom`) & Per-Operation Auth Modes
+For complex orchestration (such as partial-success batch operations) or public/optional-auth endpoints, declare `handler: custom` in the Surface Spec:
+
+```yaml
+  - name: bulk_cancel_orders
+    http: { method: POST, path: /api/orders/bulk-cancel }
+    auth: required          # required (default) | optional | public
+    handler: custom
+    input: { order_ids: string[], reason: string }
+    output: { cancelled_count: int64, failed_ids: string[] }
+```
+
+Facet generates a typed `CustomHandlers` interface while still owning HTTP/MCP routing, `ChainAdapters`, RFC 9728 `WWW-Authenticate` challenges, `SignedConfirmationTicket` verification, and Ed25519 Token Exchange into Core.
+
 See [docs/architecture.md](docs/architecture.md) for the full design RFC.
 
 ---
@@ -128,12 +142,12 @@ See [docs/architecture.md](docs/architecture.md) for the full design RFC.
 ## Repository Layout
 
 - `proto/facet/authz/v1/` — Unified `Principal` (RFC 8693 `act` delegation) and `(facet.authz.v1.rule)` protobuf options
-- `pkg/auth/` — Edge `AuthAdapter`, local Ed25519 `TokenExchanger`, `Verifier` (surface pinning + scope ceiling), Connect outbound token propagation
+- `pkg/auth/` — Edge `AuthAdapter`, `ChainAdapters`, RFC 9728 `ChallengeError`, Ed25519 `SignedConfirmationTicket`, local Ed25519 `TokenExchanger`, `Verifier` (surface pinning + scope ceiling), Connect outbound token propagation
 - `pkg/authz/` — Core Connect Interceptor (Default-Deny, AI Agent Policy, Context Witness Guard) and pluggable `Authorizer` / `EvaluateCapabilities`
-- `pkg/runtime/` — Lightweight HTTP and MCP (JSON-RPC 2.0) runtime adapters
-- `internal/spec/`, `internal/compiler/`, `internal/codegen/` — Surface Spec parser, `protocompile` + `cel-go` static validator & DAG wave planner, and Go code generator
+- `pkg/runtime/` — Lightweight HTTP and MCP (JSON-RPC 2.0) runtime adapters with `WWW-Authenticate` and `ConfirmationVerifier` support
+- `internal/spec/`, `internal/compiler/`, `internal/codegen/` — Surface Spec parser, `protocompile` + `cel-go` static validator & DAG wave planner, and Go code generator (including Escape Hatch `CustomHandlers`)
 - `cmd/facet/` — `facet validate` and `facet gen` CLI
-- `examples/commerce/` — End-to-end Commerce Core + generated Web BFF + generated MCP Server + integration tests
+- `examples/commerce/` — End-to-end Commerce Core + generated Web BFF (with `webcustom` Escape Hatch) + generated MCP Server + integration tests
 
 ---
 

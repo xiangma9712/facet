@@ -45,15 +45,33 @@ func Parse(data []byte) (*SurfaceSpec, error) {
 			return nil, fmt.Errorf("view %q must pick at least one field (whitelist required)", name)
 		}
 	}
-	for _, op := range s.Operations {
+	for i := range s.Operations {
+		op := &s.Operations[i]
 		if op.Name == "" {
 			return nil, fmt.Errorf("operation missing name")
+		}
+		if op.Auth == "" {
+			op.Auth = "required"
+		}
+		if op.Auth != "required" && op.Auth != "optional" && op.Auth != "public" {
+			return nil, fmt.Errorf("operation %q invalid auth mode %q (expected required, optional, or public)", op.Name, op.Auth)
+		}
+		if op.Handler != "" && op.Handler != "custom" {
+			return nil, fmt.Errorf("operation %q invalid handler %q (expected empty or \"custom\")", op.Name, op.Handler)
 		}
 		if s.Transport.Type == "http" && op.HTTP == nil {
 			return nil, fmt.Errorf("operation %q on http surface must define http.method and http.path", op.Name)
 		}
+
+		if op.Handler == "custom" {
+			if len(op.Steps) > 0 {
+				return nil, fmt.Errorf("operation %q with handler: custom must not define steps", op.Name)
+			}
+			continue
+		}
+
 		if len(op.Steps) == 0 {
-			return nil, fmt.Errorf("operation %q must define at least one step", op.Name)
+			return nil, fmt.Errorf("operation %q must define at least one step (or set handler: custom)", op.Name)
 		}
 		seenSteps := map[string]struct{}{}
 		for _, st := range op.Steps {

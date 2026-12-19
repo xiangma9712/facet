@@ -5,6 +5,7 @@ package webbff
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -30,15 +31,25 @@ type Clients struct {
 	Authorizer      authz.Authorizer
 }
 
+// CustomHandlers is the Escape Hatch interface implemented by application Go code
+// for operations marked `handler: custom` in the Surface Spec.
+// Routing, Token Exchange, Confirmation verification, and JSON/MCP wiring remain handled by Facet.
+type CustomHandlers interface {
+	BulkCancelOrders(ctx context.Context, clients Clients, in BulkCancelOrdersInput) (BulkCancelOrdersOutput, error)
+	GetStatus(ctx context.Context, clients Clients, in GetStatusInput) (GetStatusOutput, error)
+	GetMe(ctx context.Context, clients Clients, in GetMeInput) (GetMeOutput, error)
+}
+
 // BFF is the generated "web" surface server.
 type BFF struct {
 	Clients   Clients
 	Adapter   auth.AuthAdapter
 	Exchanger auth.TokenExchanger
+	Custom    CustomHandlers
 }
 
-func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger) *BFF {
-	return &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger}
+func NewBFF(clients Clients, adapter auth.AuthAdapter, exchanger auth.TokenExchanger, custom CustomHandlers) *BFF {
+	return &BFF{Clients: clients, Adapter: adapter, Exchanger: exchanger, Custom: custom}
 }
 
 type OrderSummary struct {
@@ -49,7 +60,8 @@ type OrderSummary struct {
 	TotalCents int64  `json:"total_cents"`
 }
 
-func projectOrderSummary(src *commercev1.Order) OrderSummary {
+// ProjectOrderSummary maps a Core Order proto message into the whitelisted OrderSummary view.
+func ProjectOrderSummary(src *commercev1.Order) OrderSummary {
 	if src == nil {
 		return OrderSummary{}
 	}
@@ -149,7 +161,7 @@ func (b *BFF) GetOrderPage(ctx context.Context, in GetOrderPageInput) (GetOrderP
 		out.CustomerEmail = &v
 	}
 	out.CustomerName = stepCustomer.GetCustomer().GetDisplayName()
-	out.Order = projectOrderSummary(stepOrder.GetOrder())
+	out.Order = ProjectOrderSummary(stepOrder.GetOrder())
 	out.ShippingState = func() string {
 		if stepShipping != nil && stepShipping.GetShipping() != nil {
 			return stepShipping.GetShipping().GetState()
@@ -184,16 +196,65 @@ func (b *BFF) CancelOrder(ctx context.Context, in CancelOrderInput) (CancelOrder
 	stepRes = resp.Msg
 
 	var out CancelOrderOutput
-	out.Order = projectOrderSummary(stepRes.GetOrder())
+	out.Order = ProjectOrderSummary(stepRes.GetOrder())
 	return out, nil
 }
 
-// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange.
+type BulkCancelOrdersInput struct {
+	OrderIds []string `json:"order_ids"`
+	Reason   string   `json:"reason"`
+}
+
+type BulkCancelOrdersOutput struct {
+	CancelledCount int64    `json:"cancelled_count"`
+	FailedIds      []string `json:"failed_ids"`
+}
+
+// BulkCancelOrders delegates to CustomHandlers.BulkCancelOrders (Escape Hatch).
+func (b *BFF) BulkCancelOrders(ctx context.Context, in BulkCancelOrdersInput) (BulkCancelOrdersOutput, error) {
+	if b.Custom == nil {
+		return BulkCancelOrdersOutput{}, errors.New("custom handler not configured for bulk_cancel_orders")
+	}
+	return b.Custom.BulkCancelOrders(ctx, b.Clients, in)
+}
+
+type GetStatusInput struct {
+}
+
+type GetStatusOutput struct {
+	Status string `json:"status"`
+}
+
+// GetStatus delegates to CustomHandlers.GetStatus (Escape Hatch).
+func (b *BFF) GetStatus(ctx context.Context, in GetStatusInput) (GetStatusOutput, error) {
+	if b.Custom == nil {
+		return GetStatusOutput{}, errors.New("custom handler not configured for get_status")
+	}
+	return b.Custom.GetStatus(ctx, b.Clients, in)
+}
+
+type GetMeInput struct {
+}
+
+type GetMeOutput struct {
+	Authenticated bool   `json:"authenticated"`
+	Subject       string `json:"subject"`
+}
+
+// GetMe delegates to CustomHandlers.GetMe (Escape Hatch).
+func (b *BFF) GetMe(ctx context.Context, in GetMeInput) (GetMeOutput, error) {
+	if b.Custom == nil {
+		return GetMeOutput{}, errors.New("custom handler not configured for get_me")
+	}
+	return b.Custom.GetMe(ctx, b.Clients, in)
+}
+
+// RegisterHTTP mounts all compiled HTTP routes with automatic Token Exchange and ChallengeError handling.
 func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orders/{order_id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
-			runtime.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			runtime.WriteAuthError(w, err)
 			return
 		}
 		var in GetOrderPageInput
@@ -210,7 +271,7 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/orders/{order_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
 		if err != nil {
-			runtime.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			runtime.WriteAuthError(w, err)
 			return
 		}
 		var in CancelOrderInput
@@ -221,6 +282,47 @@ func (b *BFF) RegisterHTTP(mux *http.ServeMux) {
 			in.OrderId = v
 		}
 		out, err := b.CancelOrder(ctx, in)
+		if err != nil {
+			runtime.WriteError(w, err)
+			return
+		}
+		runtime.WriteJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST /api/orders/bulk-cancel", func(w http.ResponseWriter, r *http.Request) {
+		ctx, _, err := runtime.ExchangeRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if err != nil {
+			runtime.WriteAuthError(w, err)
+			return
+		}
+		var in BulkCancelOrdersInput
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&in)
+		}
+		out, err := b.BulkCancelOrders(ctx, in)
+		if err != nil {
+			runtime.WriteError(w, err)
+			return
+		}
+		runtime.WriteJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		var in GetStatusInput
+		out, err := b.GetStatus(ctx, in)
+		if err != nil {
+			runtime.WriteError(w, err)
+			return
+		}
+		runtime.WriteJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
+		ctx, _, err := runtime.ExchangeOptionalRequestContext(r.Context(), r, b.Adapter, b.Exchanger, auth.ExchangeOptions{})
+		if err != nil {
+			runtime.WriteAuthError(w, err)
+			return
+		}
+		var in GetMeInput
+		out, err := b.GetMe(ctx, in)
 		if err != nil {
 			runtime.WriteError(w, err)
 			return

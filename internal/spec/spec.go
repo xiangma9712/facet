@@ -8,13 +8,13 @@ import (
 
 // SurfaceSpec is the declarative projection & composition specification for one BFF surface.
 type SurfaceSpec struct {
-	Version    string                `yaml:"version"`
-	Surface    string                `yaml:"surface"`
-	Package    string                `yaml:"package"`
-	Transport  TransportSpec         `yaml:"transport"`
-	Auth       AuthSpec              `yaml:"auth"`
-	Views      map[string]ViewSpec   `yaml:"views"`
-	Operations []OperationSpec       `yaml:"operations"`
+	Version    string              `yaml:"version"`
+	Surface    string              `yaml:"surface"`
+	Package    string              `yaml:"package"`
+	Transport  TransportSpec       `yaml:"transport"`
+	Auth       AuthSpec            `yaml:"auth"`
+	Views      map[string]ViewSpec `yaml:"views"`
+	Operations []OperationSpec     `yaml:"operations"`
 }
 
 type TransportSpec struct {
@@ -36,11 +36,16 @@ type ViewSpec struct {
 type OperationSpec struct {
 	Name        string                     `yaml:"name"`
 	Description string                     `yaml:"description"`
-	HTTP        *HTTPSpec                  `yaml:"http,omitempty"`
-	MCP         *MCPSpec                   `yaml:"mcp,omitempty"`
-	Input       map[string]string          `yaml:"input"`
-	Steps       []StepSpec                 `yaml:"steps"`
-	Output      map[string]OutputFieldSpec `yaml:"output"`
+	// Auth controls edge authentication for this operation: "required" (default), "optional", or "public".
+	Auth string `yaml:"auth,omitempty"`
+	// Handler may be set to "custom" (Escape Hatch) to implement the operation body in Go
+	// while keeping generated routing, schemas, Token Exchange, and error handling.
+	Handler string                     `yaml:"handler,omitempty"`
+	HTTP    *HTTPSpec                  `yaml:"http,omitempty"`
+	MCP     *MCPSpec                   `yaml:"mcp,omitempty"`
+	Input   map[string]string          `yaml:"input"`
+	Steps   []StepSpec                 `yaml:"steps,omitempty"`
+	Output  map[string]OutputFieldSpec `yaml:"output"`
 }
 
 type HTTPSpec struct {
@@ -69,12 +74,13 @@ type CapabilitiesStepSpec struct {
 	Actions  []string `yaml:"actions"`
 }
 
-// OutputFieldSpec supports three ergonomic YAML forms:
-//  1. Scalar string shorthand:  customer_name: "steps.customer.customer.display_name"
+// OutputFieldSpec supports ergonomic YAML forms:
+//  1. Scalar shorthand:         customer_name: "steps.customer.customer.display_name" (or type name for handler: custom, e.g. "int64", "string[]")
 //  2. Conditional expression:   customer_email: { expr: "steps.customer.customer.email", when: "auth.has_scope('pii:read')" }
-//  3. Named View projection:    order: { view: OrderSummary, from: "steps.order.order" }
+//  3. Named View projection:    order: { view: OrderSummary, from: "steps.order.order" } (from omitted for handler: custom)
 type OutputFieldSpec struct {
 	Expr string `yaml:"expr,omitempty"`
+	Type string `yaml:"type,omitempty"`
 	When string `yaml:"when,omitempty"`
 	View string `yaml:"view,omitempty"`
 	From string `yaml:"from,omitempty"`

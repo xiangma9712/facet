@@ -84,3 +84,44 @@ operations:
       order:
         view: OrderSummary
         from: "steps.res.order"
+
+  # Escape Hatch: complex partial-success batch logic written in Go,
+  # while Facet still owns routing, Token Exchange, and typed I/O.
+  - name: bulk_cancel_orders
+    description: "Cancel multiple orders with per-order partial failure reporting"
+    http:
+      method: POST
+      path: /api/orders/bulk-cancel
+    auth: required
+    handler: custom
+    input:
+      order_ids: string[]
+      reason: string
+    output:
+      cancelled_count: int64
+      failed_ids: string[]
+
+  # Public operation (skips edge authentication).
+  - name: get_status
+    description: "Public health/status endpoint"
+    http:
+      method: GET
+      path: /api/status
+    auth: public
+    handler: custom
+    input: {}
+    output:
+      status: string
+
+  # Optional auth operation (succeeds anonymously or with Principal when authenticated).
+  - name: get_me
+    description: "Returns viewer session state when logged in, or anonymous state otherwise"
+    http:
+      method: GET
+      path: /api/me
+    auth: optional
+    handler: custom
+    input: {}
+    output:
+      authenticated: bool
+      subject: string
