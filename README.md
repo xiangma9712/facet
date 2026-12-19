@@ -61,23 +61,26 @@ You do **not** have to adopt Facet all at once:
 ## Quickstart
 
 ```bash
-# 1. Validate Web & MCP Surface Specs (supports .proto dirs or buf build .binpb files)
+# 1. Run the Level 1 zero-dependency quickstart (no facet/pkg/* or connect imports!)
+make quickstart
+
+# 2. Validate Web & MCP Surface Specs (supports .proto dirs or buf build .binpb files)
 make validate
 
-# 2. Audit Core RPC authz coverage & cross-surface field data lineage (strict CI gate)
+# 3. Audit Core RPC authz coverage & leaf-field data lineage (supports -exclude-pkg and -against PR diff)
 make audit
+go run ./cmd/facet audit -proto proto -against old.yaml -spec new.yaml -format markdown
 
-# 3. Generate Go BFF code (default Connect target, or zero-dep `-client minimal`) & OpenAPI 3.1
+# 4. Generate Go BFF code (default Connect target + zero-dep `-client minimal`) & OpenAPI 3.1
 make gen openapi
-go run ./cmd/facet gen -proto proto -spec examples/commerce/surfaces/web.surface.yaml -out /tmp/webbff.go -client minimal
 
-# 4. Check for breaking surface contract changes (supports -format markdown)
+# 5. Check for breaking surface contract changes (supports -format markdown)
 make breaking
 
-# 5. Run full Go 1.27.5 checks (validate, audit, lint, modernize, vulncheck, race tests, breaking)
+# 6. Run full Go 1.27.5 checks (validate, audit, lint, modernize, vulncheck, race tests, breaking)
 make check
 
-# 6. Run the multi-surface gRPC (h2c) demo (Web ES384 + MCP ML-DSA-65 PQC + Audit Trail)
+# 7. Run the multi-surface gRPC (h2c) demo (Web ES384 + MCP ML-DSA-65 PQC + Audit Trail)
 make demo
 ```
 
@@ -89,14 +92,15 @@ See [docs/architecture.md](docs/architecture.md) for the full design RFC and roa
 
 - `proto/facet/authz/v1/` — `Principal` (RFC 8693 `act`), `(facet.authz.v1.rule)`, `(facet.authz.v1.sensitivity)`, and `CapabilityService` gRPC definition
 - `schemas/surface.v1.schema.json` — JSON Schema Draft 2020-12 for Surface Spec IDE autocomplete & validation
-- `internal/spec/`, `internal/compiler/`, `internal/codegen/`, `internal/audit/`, `internal/breaking/` — Spec parser, `.proto`/`.binpb` + `cel-go` compiler, Go (`connect` / `minimal`) & OpenAPI 3.1 generators (with Golden tests), static governance/lineage auditor, breaking-change checker
-- `cmd/facet/` — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI
+- `internal/spec/`, `internal/compiler/`, `internal/codegen/`, `internal/audit/`, `internal/breaking/` — Spec parser, `.proto`/`.binpb` + `cel-go` compiler, Go (`connect` / `minimal` with `ErrorWriter`) & OpenAPI 3.1 generators (with Golden tests), leaf-field governance/lineage auditor with baseline diff, breaking-change checker
+- `cmd/facet/` — `facet validate`, `facet gen [-client connect|minimal]`, `facet openapi`, `facet audit [-exclude-pkg ...] [-against ...] [-format text|markdown|json] [-strict]`, `facet breaking [-format text|markdown]` CLI
+- `examples/quickstart/` — Level 1 runnable demo using `-client minimal` (zero `facet/pkg/*` or `connectrpc.com/connect` imports, custom `Authenticator`, `HasScope`, and `ErrorWriter`)
 - `pkg/authz/` — Thin Core gRPC Interceptor (Default-Deny, AI Policy, Context Witness Guard, `AuditSink`, pluggable `WithPrincipalExtractor`), `CapabilityServer`, `Authorizer`
 - `pkg/auth/` — *(Opt-in reference stack)* Zero-crypto-dep ES384 keys, 3h `RotatingKeyManager`, JWKS & `RemoteJWKSProvider`, `LocalTokenExchanger`, `Verifier`, `ChainAdapters`, RFC 9728 `ChallengeError`, one-time `SignedConfirmationTicket` + `NonceStore`
 - `pkg/auth/pqc/` — *(Opt-in PQC)* NIST FIPS 204 ML-DSA-65 (`cloudflare/circl`) registration package
 - `pkg/runtime/` — *(Opt-in helpers)* Native gRPC (`http.Protocols` / `h2c`), HTTP (`RequestAuthenticator`, `ValidationError`, sanitized errors), MCP JSON-RPC 2.0, `StepObserver`
 - `pkg/tracectx/` — *(Opt-in zero-dep)* W3C Trace Context (`traceparent`/`tracestate` + child spans)
-- `examples/commerce/` — Commerce Core gRPC + Web BFF (ES384, validation, OpenAPI 3.1, `webcustom` Escape Hatch) + MCP Server (ML-DSA-65 PQC, `max_items`, one-time tickets) + E2E tests
+- `examples/commerce/` — Full Level 3 Commerce Core gRPC + Web BFF (ES384, validation, OpenAPI 3.1, `webcustom` Escape Hatch) + MCP Server (ML-DSA-65 PQC, `max_items`, one-time tickets) + E2E tests
 
 ---
 

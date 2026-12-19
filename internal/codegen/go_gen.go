@@ -213,6 +213,7 @@ func GenerateGoWithOptions(cs *compiler.CompiledSurface, opts GoGenOptions) ([]b
 	if minimal {
 		if usesHTTP {
 			body.WriteString("\tAuthenticator RequestAuthenticator\n")
+			body.WriteString("\tErrorWriter   ErrorWriter\n")
 		}
 		if usesHasScope {
 			body.WriteString("\tHasScope func(ctx context.Context, scope string) bool\n")
@@ -240,6 +241,15 @@ func GenerateGoWithOptions(cs *compiler.CompiledSurface, opts GoGenOptions) ([]b
 		} else {
 			body.WriteString("func NewBFF(clients Clients) *BFF {\n")
 			body.WriteString("\treturn &BFF{Clients: clients}\n")
+			body.WriteString("}\n\n")
+		}
+		if usesHTTP {
+			body.WriteString("func (b *BFF) writeHTTPError(w http.ResponseWriter, r *http.Request, err error) {\n")
+			body.WriteString("\tif b.ErrorWriter != nil {\n")
+			body.WriteString("\t\tb.ErrorWriter(w, r, err)\n")
+			body.WriteString("\t\treturn\n")
+			body.WriteString("\t}\n")
+			body.WriteString("\twriteError(w, r, err)\n")
 			body.WriteString("}\n\n")
 		}
 	} else if cs.HasCustom {
@@ -730,7 +740,7 @@ func emitHTTPRegistration(buf *bytes.Buffer, cs *compiler.CompiledSurface, minim
 			qInt = "queryInt64"
 			qBool = "queryBool"
 			qFloat = "queryFloat64"
-			writeErr = "writeError(w, err)"
+			writeErr = "b.writeHTTPError(w, r, err)"
 			writeJSON = "writeJSON"
 		}
 		for _, in := range op.Inputs {
@@ -1068,9 +1078,12 @@ func emitMinimalTypes(buf *bytes.Buffer, cs *compiler.CompiledSurface, usesHTTP,
 	if usesHTTP {
 		buf.WriteString("// RequestAuthenticator authenticates an incoming HTTP request without coupling to a specific token stack.\n")
 		buf.WriteString("type RequestAuthenticator func(ctx context.Context, r *http.Request, optional bool) (context.Context, error)\n\n")
+		buf.WriteString("// ErrorWriter formats operation and validation errors as HTTP responses.\n")
+		buf.WriteString("// Override BFF.ErrorWriter to map domain/gRPC status codes (403, 404, 409, ...) or include trace IDs.\n")
+		buf.WriteString("type ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)\n\n")
 		buf.WriteString("func writeJSON(w http.ResponseWriter, status int, v any) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tw.WriteHeader(status)\n\t_ = json.NewEncoder(w).Encode(v)\n}\n\n")
 		buf.WriteString("func writeAuthError(w http.ResponseWriter, _ error) {\n\twriteJSON(w, http.StatusUnauthorized, map[string]any{\"error\": map[string]any{\"code\": \"unauthenticated\", \"message\": \"authentication failed\"}})\n}\n\n")
-		buf.WriteString("func writeError(w http.ResponseWriter, err error) {\n\tif ve, ok := errors.AsType[*ValidationError](err); ok {\n\t\twriteJSON(w, http.StatusBadRequest, map[string]any{\"error\": map[string]any{\"code\": \"invalid_argument\", \"message\": ve.Error(), \"fields\": ve.Fields}})\n\t\treturn\n\t}\n\twriteJSON(w, http.StatusInternalServerError, map[string]any{\"error\": map[string]any{\"code\": \"internal\", \"message\": \"internal server error\"}})\n}\n\n")
+		buf.WriteString("func writeError(w http.ResponseWriter, _ *http.Request, err error) {\n\tif ve, ok := errors.AsType[*ValidationError](err); ok {\n\t\twriteJSON(w, http.StatusBadRequest, map[string]any{\"error\": map[string]any{\"code\": \"invalid_argument\", \"message\": ve.Error(), \"fields\": ve.Fields}})\n\t\treturn\n\t}\n\twriteJSON(w, http.StatusInternalServerError, map[string]any{\"error\": map[string]any{\"code\": \"internal\", \"message\": \"internal server error\"}})\n}\n\n")
 		needQuery := false
 		for _, op := range cs.Operations {
 			for _, in := range op.Inputs {

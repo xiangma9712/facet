@@ -33,6 +33,13 @@ jobs:
             exit 1
           fi
 
+      - name: Check quickstart minimal BFF has zero facet/pkg or connect dependency
+        run: |
+          if go list -f '{{.Imports}}' ./examples/quickstart/gen/webbff | grep -E 'facet/pkg/|connectrpc.com/connect'; then
+            echo "ERROR: minimal quickstart BFF must not import facet/pkg/* or connectrpc.com/connect"
+            exit 1
+          fi
+
       - name: Build descriptor set (.binpb) and validate surfaces
         run: |
           buf build -o /tmp/core.binpb
@@ -54,6 +61,9 @@ jobs:
 
       - name: Surface breaking-change check
         run: make breaking
+
+      - name: Run Level 1 zero-dependency quickstart
+        run: make quickstart
 
       - name: Run multi-surface gRPC demo
         run: make demo

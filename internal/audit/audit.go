@@ -43,11 +43,33 @@ type FieldExposureEntry struct {
 	AuthMode    string `json:"auth_mode"`
 }
 
-// Report aggregates Core RPC authz coverage, surface data lineage, and static findings.
+// ExposureDiff captures Data Lineage changes between a baseline and candidate audit Report.
+type ExposureDiff struct {
+	Added        []FieldExposureEntry `json:"added,omitempty"`
+	Removed      []FieldExposureEntry `json:"removed,omitempty"`
+	GuardRemoved []FieldExposureEntry `json:"guard_removed,omitempty"`
+	NewPII       []FieldExposureEntry `json:"new_pii,omitempty"`
+}
+
+// IsEmpty reports whether there are no exposure changes between baseline and candidate.
+func (d *ExposureDiff) IsEmpty() bool {
+	return d == nil || (len(d.Added) == 0 && len(d.Removed) == 0 && len(d.GuardRemoved) == 0)
+}
+
+// Options configures static audit scanning.
+type Options struct {
+	// ExcludePackages lists additional protobuf package prefixes to skip during RPC coverage
+	// and sensitive-field scanning (google.protobuf, facet.authz., grpc.health., and grpc.reflection.
+	// are always excluded).
+	ExcludePackages []string
+}
+
+// Report aggregates Core RPC authz coverage, surface data lineage, static findings, and optional PR diff.
 type Report struct {
 	RPCCoverage    []RPCCoverageEntry   `json:"rpc_coverage"`
 	FieldExposures []FieldExposureEntry `json:"field_exposures"`
 	Findings       []Finding            `json:"findings"`
+	Diff           *ExposureDiff        `json:"diff,omitempty"`
 }
 
 // HasErrors reports whether any finding has severity "error".
@@ -70,16 +92,41 @@ func (r *Report) HasWarnings() bool {
 	return false
 }
 
-// Analyze inspects Core protobuf descriptors and compiled surfaces to produce
-// an authz-coverage and field data-lineage report.
+var defaultExcludedPackages = []string{
+	"google.protobuf",
+	"facet.authz.",
+	"grpc.health.",
+	"grpc.reflection.",
+}
+
+func isExcludedPackage(pkg string, extra []string) bool {
+	for _, p := range defaultExcludedPackages {
+		if strings.HasPrefix(pkg, p) {
+			return true
+		}
+	}
+	for _, p := range extra {
+		if p != "" && strings.HasPrefix(pkg, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// Analyze inspects Core protobuf descriptors and compiled surfaces with default options.
 func Analyze(files *protoregistry.Files, surfaces []*compiler.CompiledSurface) *Report {
+	return AnalyzeWithOptions(files, surfaces, Options{})
+}
+
+// AnalyzeWithOptions inspects Core protobuf descriptors and compiled surfaces to produce
+// an authz-coverage and leaf-field data-lineage report.
+func AnalyzeWithOptions(files *protoregistry.Files, surfaces []*compiler.CompiledSurface, opts Options) *Report {
 	rep := &Report{}
 
 	// 1. Scan Core RPC authz coverage and detect unannotated sensitive-looking message fields.
 	scannedMsgs := map[protoreflect.FullName]struct{}{}
 	files.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
-		pkg := string(fd.Package())
-		if strings.HasPrefix(pkg, "google.protobuf") || strings.HasPrefix(pkg, "facet.authz.") {
+		if isExcludedPackage(string(fd.Package()), opts.ExcludePackages) {
 			return true
 		}
 		svcs := fd.Services()
@@ -125,7 +172,7 @@ func Analyze(files *protoregistry.Files, surfaces []*compiler.CompiledSurface) *
 		return true
 	})
 
-	// 2. Build Data Lineage Matrix across all compiled surfaces.
+	// 2. Build noise-free leaf Data Lineage Matrix across all compiled surfaces.
 	for _, cs := range surfaces {
 		for _, op := range cs.Operations {
 			for _, out := range op.Output {
@@ -138,7 +185,7 @@ func Analyze(files *protoregistry.Files, surfaces []*compiler.CompiledSurface) *
 					})
 				}
 
-				for _, fd := range compiler.ExtractOutputFieldRefs(cs.Views, op, out) {
+				for _, fd := range compiler.ExtractOutputLeafFieldRefs(cs.Views, op, out) {
 					sens, _ := compiler.ExtractFieldSensitivity(fd)
 					guarded := out.WhenExpr != nil
 					rep.FieldExposures = append(rep.FieldExposures, FieldExposureEntry{
@@ -170,19 +217,7 @@ func Analyze(files *protoregistry.Files, surfaces []*compiler.CompiledSurface) *
 		}
 		return rep.RPCCoverage[i].Method < rep.RPCCoverage[j].Method
 	})
-	sort.Slice(rep.FieldExposures, func(i, j int) bool {
-		a, b := rep.FieldExposures[i], rep.FieldExposures[j]
-		if a.Field != b.Field {
-			return a.Field < b.Field
-		}
-		if a.Surface != b.Surface {
-			return a.Surface < b.Surface
-		}
-		if a.Operation != b.Operation {
-			return a.Operation < b.Operation
-		}
-		return a.OutputField < b.OutputField
-	})
+	sortExposures(rep.FieldExposures)
 	sort.Slice(rep.Findings, func(i, j int) bool {
 		a, b := rep.Findings[i], rep.Findings[j]
 		if a.Severity != b.Severity {
@@ -195,6 +230,77 @@ func Analyze(files *protoregistry.Files, surfaces []*compiler.CompiledSurface) *
 	})
 
 	return rep
+}
+
+type exposureKey struct {
+	field, surface, operation, outputField string
+}
+
+func keyOf(e FieldExposureEntry) exposureKey {
+	return exposureKey{
+		field:       e.Field,
+		surface:     e.Surface,
+		operation:   e.Operation,
+		outputField: e.OutputField,
+	}
+}
+
+// Diff compares a baseline Report against a current Report and returns newly exposed fields,
+// removed exposures, guard regressions (when: removed), and newly exposed/unguarded PII fields.
+func Diff(baseline, current *Report) *ExposureDiff {
+	baseMap := make(map[exposureKey]FieldExposureEntry, len(baseline.FieldExposures))
+	for _, e := range baseline.FieldExposures {
+		baseMap[keyOf(e)] = e
+	}
+	currMap := make(map[exposureKey]FieldExposureEntry, len(current.FieldExposures))
+	for _, e := range current.FieldExposures {
+		currMap[keyOf(e)] = e
+	}
+
+	d := &ExposureDiff{}
+	for k, ce := range currMap {
+		be, existed := baseMap[k]
+		if !existed {
+			d.Added = append(d.Added, ce)
+			if ce.Sensitivity == "PII" {
+				d.NewPII = append(d.NewPII, ce)
+			}
+			continue
+		}
+		if be.Guarded && !ce.Guarded {
+			d.GuardRemoved = append(d.GuardRemoved, ce)
+			if ce.Sensitivity == "PII" {
+				d.NewPII = append(d.NewPII, ce)
+			}
+		}
+	}
+	for k, be := range baseMap {
+		if _, exists := currMap[k]; !exists {
+			d.Removed = append(d.Removed, be)
+		}
+	}
+
+	sortExposures(d.Added)
+	sortExposures(d.Removed)
+	sortExposures(d.GuardRemoved)
+	sortExposures(d.NewPII)
+	return d
+}
+
+func sortExposures(entries []FieldExposureEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.Field != b.Field {
+			return a.Field < b.Field
+		}
+		if a.Surface != b.Surface {
+			return a.Surface < b.Surface
+		}
+		if a.Operation != b.Operation {
+			return a.Operation < b.Operation
+		}
+		return a.OutputField < b.OutputField
+	})
 }
 
 var sensitiveFieldTokens = []string{"ssn", "secret", "password", "token", "internal_", "private_key"}
@@ -264,7 +370,7 @@ func (r *Report) FormatText() string {
 	fmt.Fprintf(&b, "  Findings: %d\n", len(r.Findings))
 
 	if len(r.FieldExposures) > 0 {
-		b.WriteString("\nData Lineage (Exposed Fields):\n")
+		b.WriteString("\nData Lineage (Exposed Leaf Fields):\n")
 		for _, fe := range r.FieldExposures {
 			via := ""
 			if fe.ViaView != "" {
@@ -276,6 +382,23 @@ func (r *Report) FormatText() string {
 			}
 			fmt.Fprintf(&b, "  - %-48s [%-11s] -> %s.%s.%s%s%s\n",
 				fe.Field, fe.Sensitivity, fe.Surface, fe.Operation, fe.OutputField, via, guard)
+		}
+	}
+
+	if r.Diff != nil {
+		b.WriteString("\nExposure Diff vs Baseline:\n")
+		if r.Diff.IsEmpty() {
+			b.WriteString("  No exposure changes.\n")
+		} else {
+			for _, fe := range r.Diff.Added {
+				fmt.Fprintf(&b, "  [+] %s [%s] -> %s.%s.%s\n", fe.Field, fe.Sensitivity, fe.Surface, fe.Operation, fe.OutputField)
+			}
+			for _, fe := range r.Diff.GuardRemoved {
+				fmt.Fprintf(&b, "  [!] GUARD REMOVED: %s [%s] -> %s.%s.%s\n", fe.Field, fe.Sensitivity, fe.Surface, fe.Operation, fe.OutputField)
+			}
+			for _, fe := range r.Diff.Removed {
+				fmt.Fprintf(&b, "  [-] %s [%s] -> %s.%s.%s\n", fe.Field, fe.Sensitivity, fe.Surface, fe.Operation, fe.OutputField)
+			}
 		}
 	}
 
@@ -304,6 +427,37 @@ func (r *Report) FormatMarkdown() string {
 	fmt.Fprintf(&b, "- **Field Exposures Tracked:** `%d`\n", len(r.FieldExposures))
 	fmt.Fprintf(&b, "- **Findings:** `%d`\n\n", len(r.Findings))
 
+	if r.Diff != nil {
+		b.WriteString("### Exposure Diff vs Baseline\n\n")
+		if r.Diff.IsEmpty() {
+			b.WriteString("No exposure changes detected.\n\n")
+		} else {
+			if len(r.Diff.NewPII) > 0 {
+				fmt.Fprintf(&b, "> **Attention:** `%d` newly exposed or unguarded PII field(s).\n\n", len(r.Diff.NewPII))
+			}
+			b.WriteString("| Change | Core Field | Sensitivity | Surface | Operation | Output | Guarded |\n")
+			b.WriteString("|---|---|---|---|---|---|---|\n")
+			writeRow := func(kind string, fe FieldExposureEntry) {
+				guarded := "no"
+				if fe.Guarded {
+					guarded = "yes"
+				}
+				fmt.Fprintf(&b, "| %s | `%s` | `%s` | `%s` | `%s` | `%s` | %s |\n",
+					kind, fe.Field, fe.Sensitivity, fe.Surface, fe.Operation, fe.OutputField, guarded)
+			}
+			for _, fe := range r.Diff.Added {
+				writeRow("Added", fe)
+			}
+			for _, fe := range r.Diff.GuardRemoved {
+				writeRow("Guard Removed", fe)
+			}
+			for _, fe := range r.Diff.Removed {
+				writeRow("Removed", fe)
+			}
+			b.WriteString("\n")
+		}
+	}
+
 	b.WriteString("### Core RPC Authz Coverage\n\n")
 	b.WriteString("| Service | Method | Rule | Scope | Resource Check | AI Policy |\n")
 	b.WriteString("|---|---|---|---|---|---|\n")
@@ -317,7 +471,7 @@ func (r *Report) FormatMarkdown() string {
 	}
 
 	if len(r.FieldExposures) > 0 {
-		b.WriteString("\n### Data Lineage (Field Exposures)\n\n")
+		b.WriteString("\n### Data Lineage (Exposed Leaf Fields)\n\n")
 		b.WriteString("| Core Field | Sensitivity | Surface | Operation | Output | View | Guarded |\n")
 		b.WriteString("|---|---|---|---|---|---|---|\n")
 		for _, fe := range r.FieldExposures {

@@ -13,6 +13,7 @@ import (
 	"github.com/xiangma9712/facet/internal/codegen"
 	"github.com/xiangma9712/facet/internal/compiler"
 	"github.com/xiangma9712/facet/internal/spec"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 type stringSliceFlag []string
@@ -93,8 +94,13 @@ func main() {
 		protoSrc := fs.String("proto", "proto", "path to Core protobuf root directory or .binpb FileDescriptorSet")
 		var specPaths stringSliceFlag
 		fs.Var(&specPaths, "spec", "path to surface YAML spec (repeatable)")
+		var excludePkgs stringSliceFlag
+		fs.Var(&excludePkgs, "exclude-pkg", "protobuf package prefix to exclude from coverage/sensitivity checks (repeatable)")
+		var againstPaths stringSliceFlag
+		fs.Var(&againstPaths, "against", "baseline surface YAML spec for PR Exposure Diff (repeatable)")
+		againstProto := fs.String("against-proto", "", "optional baseline proto directory or .binpb (defaults to -proto)")
 		format := fs.String("format", "text", "output format: text, markdown, or json")
-		strict := fs.Bool("strict", false, "exit non-zero on warnings as well as errors")
+		strict := fs.Bool("strict", false, "exit non-zero on warnings and guard-removed regressions as well as errors")
 		_ = fs.Parse(os.Args[2:])
 
 		files, err := compiler.LoadProtoSource(context.Background(), *protoSrc)
@@ -102,21 +108,24 @@ func main() {
 			fmt.Fprintf(os.Stderr, "proto error: %v\n", err)
 			os.Exit(1)
 		}
-		surfaces := make([]*compiler.CompiledSurface, 0, len(specPaths))
-		for _, sp := range specPaths {
-			s, err := spec.LoadFile(sp)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "spec error (%s): %v\n", sp, err)
-				os.Exit(1)
+		surfaces := compileSurfacesOrExit(files, specPaths, "")
+		opts := audit.Options{ExcludePackages: excludePkgs}
+		rep := audit.AnalyzeWithOptions(files, surfaces, opts)
+
+		if len(againstPaths) > 0 {
+			baseFiles := files
+			if *againstProto != "" {
+				baseFiles, err = compiler.LoadProtoSource(context.Background(), *againstProto)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "against proto error: %v\n", err)
+					os.Exit(1)
+				}
 			}
-			cs, err := compiler.CompileWithFiles(files, s)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "compile error (%s): %v\n", sp, err)
-				os.Exit(1)
-			}
-			surfaces = append(surfaces, cs)
+			baseSurfaces := compileSurfacesOrExit(baseFiles, againstPaths, "against ")
+			baseRep := audit.AnalyzeWithOptions(baseFiles, baseSurfaces, opts)
+			rep.Diff = audit.Diff(baseRep, rep)
 		}
-		rep := audit.Analyze(files, surfaces)
+
 		switch *format {
 		case "text":
 			fmt.Print(rep.FormatText())
@@ -133,7 +142,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: unsupported -format %q (expected text, markdown, or json)\n", *format)
 			os.Exit(1)
 		}
-		if rep.HasErrors() || (*strict && rep.HasWarnings()) {
+		if rep.HasErrors() || (*strict && (rep.HasWarnings() || (rep.Diff != nil && len(rep.Diff.GuardRemoved) > 0))) {
 			os.Exit(1)
 		}
 
@@ -221,11 +230,29 @@ func writeOutput(outFile string, data []byte) {
 	fmt.Printf("Generated %s (%d bytes)\n", outFile, len(data))
 }
 
+func compileSurfacesOrExit(files *protoregistry.Files, specPaths []string, labelPrefix string) []*compiler.CompiledSurface {
+	surfaces := make([]*compiler.CompiledSurface, 0, len(specPaths))
+	for _, sp := range specPaths {
+		s, err := spec.LoadFile(sp)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%sspec error (%s): %v\n", labelPrefix, sp, err)
+			os.Exit(1)
+		}
+		cs, err := compiler.CompileWithFiles(files, s)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%scompile error (%s): %v\n", labelPrefix, sp, err)
+			os.Exit(1)
+		}
+		surfaces = append(surfaces, cs)
+	}
+	return surfaces
+}
+
 func usage() {
 	fmt.Fprintln(os.Stderr, "Usage:")
 	fmt.Fprintln(os.Stderr, "  facet validate -proto proto -spec path/to/surface.yaml")
 	fmt.Fprintln(os.Stderr, "  facet gen      -proto proto -spec path/to/surface.yaml -out path/to/bff_gen.go [-client connect|minimal]")
 	fmt.Fprintln(os.Stderr, "  facet openapi  -proto proto -spec path/to/surface.yaml -out path/to/openapi.yaml")
-	fmt.Fprintln(os.Stderr, "  facet audit    -proto proto -spec web.yaml -spec mcp.yaml [-format text|markdown|json] [-strict]")
+	fmt.Fprintln(os.Stderr, "  facet audit    -proto proto -spec web.yaml -spec mcp.yaml [-exclude-pkg pfx] [-against old.yaml] [-against-proto dir] [-format text|markdown|json] [-strict]")
 	fmt.Fprintln(os.Stderr, "  facet breaking -proto proto -against old.yaml -spec new.yaml [-format text|markdown]")
 }

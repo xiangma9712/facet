@@ -48,6 +48,11 @@ func TestGoldenGeneratedFiles(t *testing.T) {
 			outPath:  filepath.Join(root, "examples", "commerce", "gen", "webbff", "openapi.yaml"),
 			kind:     "openapi",
 		},
+		{
+			specPath: filepath.Join(root, "examples", "commerce", "surfaces", "web.surface.yaml"),
+			outPath:  filepath.Join(root, "examples", "quickstart", "gen", "webbff", "bff_gen.go"),
+			kind:     "go-minimal",
+		},
 	}
 
 	for _, c := range checks {
@@ -61,9 +66,12 @@ func TestGoldenGeneratedFiles(t *testing.T) {
 		}
 
 		var got []byte
-		if c.kind == "go" {
+		switch c.kind {
+		case "go":
 			got, err = codegen.GenerateGo(cs)
-		} else {
+		case "go-minimal":
+			got, err = codegen.GenerateGoWithOptions(cs, codegen.GoGenOptions{Client: codegen.ClientMinimal})
+		default:
 			got, err = codegen.GenerateOpenAPI31(cs)
 		}
 		if err != nil {

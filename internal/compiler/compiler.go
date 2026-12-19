@@ -584,6 +584,17 @@ func checkFieldSensitivity(surface, authMode string, guarded bool, fd protorefle
 // ExtractOutputFieldRefs returns all Core proto FieldDescriptors referenced by an operation output field
 // (either via a View whitelist or via CEL select chains rooted at steps.<stepID>).
 func ExtractOutputFieldRefs(views map[string]*CompiledView, op *CompiledOperation, out *CompiledOutputField) []protoreflect.FieldDescriptor {
+	return extractOutputFieldRefs(views, op, out, false)
+}
+
+// ExtractOutputLeafFieldRefs returns only the leaf Core proto FieldDescriptors projected by an output field,
+// plus any intermediate message fields explicitly annotated with a non-UNSPECIFIED sensitivity.
+// This keeps Data Lineage audit reports free of noisy response/wrapper fields like GetCustomerResponse.customer.
+func ExtractOutputLeafFieldRefs(views map[string]*CompiledView, op *CompiledOperation, out *CompiledOutputField) []protoreflect.FieldDescriptor {
+	return extractOutputFieldRefs(views, op, out, true)
+}
+
+func extractOutputFieldRefs(views map[string]*CompiledView, op *CompiledOperation, out *CompiledOutputField, leafOnly bool) []protoreflect.FieldDescriptor {
 	var refs []protoreflect.FieldDescriptor
 	seen := map[protoreflect.FullName]struct{}{}
 	add := func(fd protoreflect.FieldDescriptor) {
@@ -596,12 +607,30 @@ func ExtractOutputFieldRefs(views map[string]*CompiledView, op *CompiledOperatio
 		seen[fd.FullName()] = struct{}{}
 		refs = append(refs, fd)
 	}
+	addChain := func(chain []protoreflect.FieldDescriptor) {
+		if len(chain) == 0 {
+			return
+		}
+		if !leafOnly {
+			for _, fd := range chain {
+				add(fd)
+			}
+			return
+		}
+		for i, fd := range chain {
+			if i == len(chain)-1 {
+				add(fd)
+				continue
+			}
+			if sens, err := ExtractFieldSensitivity(fd); err == nil && sens != authzv1.FieldSensitivity_FIELD_SENSITIVITY_UNSPECIFIED {
+				add(fd)
+			}
+		}
+	}
 	if out.IsView {
 		if cv, ok := views[out.ViewName]; ok {
 			for _, f := range cv.Fields {
-				for _, fd := range f.Path {
-					add(fd)
-				}
+				addChain(f.Path)
 			}
 		}
 		return refs
@@ -614,9 +643,7 @@ func ExtractOutputFieldRefs(views map[string]*CompiledView, op *CompiledOperatio
 		switch e.Kind() {
 		case celast.SelectKind:
 			if fields := resolveCELStepSelect(op, e); len(fields) > 0 {
-				for _, fd := range fields {
-					add(fd)
-				}
+				addChain(fields)
 				return
 			}
 			walk(e.AsSelect().Operand())
