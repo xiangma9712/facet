@@ -1,6 +1,6 @@
-# Facet Architecture & Design RFC
+# Facet (`facet-go`) Architecture & Design RFC
 
-Facet is a **golden path for building presentation-agnostic Core components** in Go + Buf and projecting them onto separate-process, type-safe, authz-enforced BFF surfaces — Web, Mobile, External API, Internal gRPC, and MCP (Model Context Protocol for AI Agents).
+Facet is a **Protobuf-driven exposure-policy compiler, default-deny field projector, and CI governance auditor** — a golden path for building presentation-agnostic Core components in Go + Buf and projecting them onto separate-process, type-safe, authz-enforced BFF surfaces (Web, Mobile, External API, Internal gRPC, and MCP for AI Agents).
 
 ---
 

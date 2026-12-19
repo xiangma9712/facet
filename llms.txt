@@ -1,0 +1,63 @@
+# Facet (facet-go)
+
+> Protobuf-driven exposure-policy compiler, default-deny field projector, and CI governance auditor for Go + Buf — projecting one presentation-agnostic Core gRPC service safely onto Web, External API, and MCP without replacing your existing auth, gateway, or MCP stack.
+
+## Links
+
+- Repository: https://github.com/xiangma9712/facet
+- Overview Site: https://xiangma9712.github.io/facet/
+- README: https://github.com/xiangma9712/facet/blob/main/README.md
+- Architecture RFC: https://github.com/xiangma9712/facet/blob/main/docs/architecture.md
+- Surface Spec JSON Schema: https://github.com/xiangma9712/facet/blob/main/schemas/surface.v1.schema.json
+- Level 1 Quickstart (zero runtime deps): https://github.com/xiangma9712/facet/tree/main/examples/quickstart
+- Full Commerce Demo (Web ES384 + MCP ML-DSA-65): https://github.com/xiangma9712/facet/tree/main/examples/commerce
+
+## Progressive Adoption
+
+1. **Level 1 — Static Governance & Zero-Lock-In Codegen**: Use `facet validate`, `facet audit`, `facet breaking`, `facet openapi`, and `facet gen -client minimal`. Generated minimal Go code has zero imports of `facet/pkg/*` or `connectrpc.com/connect`, emits stdlib `net/http` routing, pure Go client interfaces, and `MCPToolDef` slices ready for the official MCP Go SDK.
+2. **Level 2 — Thin Core Authz Guard**: Annotate Core RPCs with `(facet.authz.v1.rule)` and fields with `(facet.authz.v1.sensitivity)`. Plug the transport-agnostic `pkg/authz.Engine` into Connect (`authz.NewCoreInterceptorWithExtractor`) or standard `google.golang.org/grpc` (`github.com/xiangma9712/facet/pkg/authz/grpc` — `authzgrpc.NewUnaryServerInterceptorWithExtractor`, `authzgrpc.NewUnaryClientInterceptor`). Brings Default-Deny, Scope checks, AI Agent Policy, Context Witness Guard, and uniform `AuditSink` with your existing SPIFFE/OIDC/mTLS stack.
+3. **Level 3 — Opt-in Reference Stack**: `pkg/auth` (stdlib ES384 default, 3h `RotatingKeyManager`, `RemoteJWKSProvider`, RFC 9728 `ChallengeError`, single-use `SignedConfirmationTicket` + `NonceStore`), optional `pkg/auth/pqc` (NIST FIPS 204 ML-DSA-65), `pkg/runtime` (HTTP/gRPC/MCP helpers), and zero-dep `pkg/tracectx` (W3C Trace Context).
+
+## CLI Commands (`cmd/facet`)
+
+- `facet validate -proto <dir-or-.binpb> -spec <file.surface.yaml>`
+  Validates Surface Spec syntax, Protobuf field/type references, DAG acyclicity, `scope_ceiling`, `AI_AGENT_POLICY`, `auth: public` isolation, and `(facet.authz.v1.sensitivity)` rules.
+- `facet audit -proto <dir-or-.binpb> -spec <file.surface.yaml> [-spec ...] [-exclude-pkg <prefix>] [-against <old.surface.yaml>] [-against-proto <old.binpb>] [-format text|markdown|json] [-strict]`
+  Reports Core RPC authz coverage, leaf-field cross-surface Data Lineage, optional PR ExposureDiff (`Added`, `Removed`, `GuardRemoved`, `NewPII`), and CI-gateable findings (`missing_authz_rule`, `unannotated_sensitive_field`, `unguarded_pii`, `mcp_unbounded_list`).
+- `facet gen -proto <dir-or-.binpb> -spec <file.surface.yaml> -out <bff_gen.go> [-client connect|minimal]`
+  Generates reflection-free Go BFF code. `-client minimal` emits zero `facet/pkg/*` and zero `connectrpc.com/connect` dependencies, includes `BFF.ErrorWriter`, and emits `MCPToolDef` / `Tools()` for MCP surfaces.
+- `facet openapi -proto <dir-or-.binpb> -spec <file.surface.yaml> -out <openapi.yaml>`
+  Emits OpenAPI 3.1.0 with declarative input constraints derived from the same CompiledSurface IR.
+- `facet breaking -proto <dir-or-.binpb> -against <old.surface.yaml> -spec <new.surface.yaml> [-format text|markdown]`
+  Detects breaking surface contract changes between spec versions.
+
+## 5-Module Go Workspace (`go.work`)
+
+- `github.com/xiangma9712/facet` (`.`): Lightweight Core runtime (`pkg/auth`, `pkg/authz`, `pkg/runtime`, `pkg/tracectx`, `gen/proto`). Contains zero `cloudflare/circl`, `cel.dev/cel-go`, `bufbuild/protocompile`, `gopkg.in/yaml.v3`, or `google.golang.org/grpc`.
+- `github.com/xiangma9712/facet/cmd/facet`: Static compiler, auditor, breaking checker, and codegen CLI (`cel-go`, `protocompile`, `yaml.v3`).
+- `github.com/xiangma9712/facet/pkg/auth/pqc`: Opt-in post-quantum ML-DSA-65 signing (`cloudflare/circl`).
+- `github.com/xiangma9712/facet/pkg/authz/grpc`: Standard `google.golang.org/grpc` unary server & client interceptors (`authzgrpc`).
+- `github.com/xiangma9712/facet/examples`: Non-publishable `quickstart` and `commerce` demos.
+
+## Core Protobuf Extensions (`proto/facet/authz/v1/options.proto`)
+
+- `(facet.authz.v1.rule)` on RPC methods: `scope`, `public`, `allowed_surfaces`, `resource_check` (`RESOURCE_CHECK_REQUIRED`), `ai_agent_policy` (`AI_AGENT_POLICY_ALLOW`, `AI_AGENT_POLICY_DENY`, `AI_AGENT_POLICY_REQUIRE_CONFIRMATION`).
+- `(facet.authz.v1.sensitivity)` on message fields: `FIELD_SENSITIVITY_PUBLIC`, `INTERNAL` (rejected on non-`internal` surfaces), `PII` (rejected on `auth: public` and requires `when:` guard on `mcp`), `SECRET` (rejected on every surface at compile time).
+
+## Surface Spec (`*.surface.yaml`) Key Structure
+
+- `version: v1`, `surface: <name>`, `package: <gopkg>`, `transport: { type: http|mcp }`
+- `auth`: `adapter`, `exchange`, `scope_ceiling`
+- `views`: Named strict whitelist `pick` projections from Core proto messages (`source`, `pick`)
+- `operations`: `name`, `description`, `http` (`method`, `path`, `query`, `cache_control`) or `mcp` (`read_only`, `destructive`, `require_confirmation`), `input` (constraints: `required`, `min`, `max`, `min_length`, `max_length`, `pattern`, `enum`), `steps` (multi-RPC DAG, `timeout`, `on_error: optional`, `capabilities`), `output` (`view`, `from`, `max_items`, `expr`, `when`), optional `handler: custom` Escape Hatch.
+
+## 5-Minute Level 1 Workflow
+
+```bash
+git clone https://github.com/xiangma9712/facet && cd facet
+make quickstart   # Run Level 1 zero-dependency minimal BFF demo
+make validate     # Validate Web and MCP specs against Core .proto
+make audit        # Audit Core RPC authz coverage & leaf-field lineage (-strict)
+make check        # Run validate, audit, check-deps, vet, lint, modernize, vuln, race tests, breaking
+make demo         # Run multi-surface Commerce gRPC demo (Web ES384 + MCP ML-DSA-65 PQC)
+```

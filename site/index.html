@@ -1,0 +1,1528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Facet (facet-go) — Protobuf Exposure-Policy Compiler &amp; CI Auditor for Go</title>
+  <meta name="description" content="Compile one presentation-agnostic Core gRPC service safely onto Web, External API, and MCP with default-deny field allowlists, sensitivity rules, and zero-dep minimal Go codegen.">
+  <link rel="canonical" href="https://xiangma9712.github.io/facet/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Facet (facet-go) — Protobuf Exposure-Policy Compiler for Go + Buf">
+  <meta property="og:description" content="Default-deny field projections, sensitivity enforcement, and CI governance audits projecting one Core gRPC service onto Web, External API, and MCP.">
+  <meta property="og:url" content="https://xiangma9712.github.io/facet/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Facet (facet-go) — Protobuf Exposure-Policy Compiler for Go + Buf">
+  <meta name="twitter:description" content="Compile one Core gRPC service safely onto Web, External API, and MCP without replacing your existing auth, gateway, or MCP stack.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230F5C5C'/%3E%3Cpolygon points='16,6 27,24 5,24' fill='none' stroke='%23F8F7F4' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='16' y2='24' stroke='%23F8F7F4' stroke-width='1.5' stroke-opacity='0.7'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "Facet (facet-go)",
+    "description": "A Protobuf-driven exposure-policy compiler, default-deny field projector, and CI governance auditor for Go + Buf — projecting one Core gRPC service safely onto Web, External API, and MCP.",
+    "url": "https://xiangma9712.github.io/facet/",
+    "codeRepository": "https://github.com/xiangma9712/facet",
+    "programmingLanguage": "Go",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "runtimePlatform": "Go 1.27"
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #F8F7F4;
+      --surface: #FFFFFF;
+      --surface-muted: #F1EFEA;
+      --border: #E2DFD7;
+      --border-strong: #CCC7BC;
+      --ink: #141619;
+      --ink-muted: #4D5562;
+      --ink-subtle: #66707E;
+      --accent: #0F5C5C;
+      --accent-hover: #0A4545;
+      --accent-tint: #E6F0EF;
+      --amber: #B45309;
+      --amber-tint: #FEF3E2;
+      --crimson: #B91C1C;
+      --crimson-tint: #FDECEC;
+      --code-bg: #141920;
+      --code-surface: #1B222C;
+      --code-border: #2B3442;
+      --code-ink: #E6EBF2;
+      --code-muted: #8C99AB;
+      --code-key: #7DD3C8;
+      --code-str: #F2C98A;
+      --code-kw: #93C5FD;
+      --code-warn: #F5A97F;
+      --code-crit: #F28B82;
+      --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      --max-w: 1180px;
+      --radius: 8px;
+      --radius-sm: 5px;
+      --shadow-panel: 0 1px 2px rgba(20, 22, 25, 0.04), 0 8px 24px rgba(20, 22, 25, 0.05);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-body);
+      font-size: 16px;
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      color: var(--accent-hover);
+    }
+
+    code, pre {
+      font-family: var(--font-mono);
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(248, 247, 244, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+      flex-shrink: 0;
+    }
+
+    .brand:hover {
+      color: var(--ink);
+    }
+
+    .brand-tag {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--ink-muted);
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 4px;
+      letter-spacing: 0;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+
+    .nav-links a {
+      color: var(--ink-muted);
+      transition: color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      font-family: var(--font-body);
+      font-size: 0.9rem;
+      font-weight: 600;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+      white-space: nowrap;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-sm {
+      padding: 6px 12px;
+      font-size: 0.84rem;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      color: #FFFFFF;
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      background: var(--surface-muted);
+      color: var(--ink);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 72px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 48px;
+      align-items: start;
+    }
+
+    .hero-grid > * {
+      min-width: 0;
+    }
+
+    .hero-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin: 0 0 14px;
+    }
+
+    h1 {
+      font-family: var(--font-display);
+      font-size: clamp(2.15rem, 3.8vw, 3.2rem);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      margin: 0 0 20px;
+    }
+
+    .hero-lead {
+      font-size: 1.06rem;
+      color: var(--ink-muted);
+      margin: 0 0 28px;
+      max-width: 54ch;
+    }
+
+    .hero-lead strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .cli-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--code-bg);
+      color: var(--code-ink);
+      border: 1px solid var(--code-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .cli-strip code {
+      min-width: 0;
+      flex: 1;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+
+    .cli-strip code::-webkit-scrollbar {
+      display: none;
+    }
+
+    .cli-prompt {
+      color: var(--code-key);
+      user-select: none;
+    }
+
+    .copy-btn {
+      background: var(--code-surface);
+      color: var(--code-ink);
+      border: 1px solid var(--code-border);
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: #252E3C;
+      border-color: #3E4C61;
+    }
+
+    .copy-btn.copied {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 18px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--ink-subtle);
+    }
+
+    .hero-meta span strong {
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+
+    /* Interactive Workbench */
+    .workbench {
+      background: var(--code-bg);
+      border: 1px solid var(--code-border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-panel);
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .workbench-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--code-surface);
+      border-bottom: 1px solid var(--code-border);
+      padding: 0 10px;
+      gap: 8px;
+      overflow-x: auto;
+    }
+
+    .tab-list {
+      display: flex;
+      align-items: stretch;
+      gap: 2px;
+    }
+
+    .wb-tab {
+      background: transparent;
+      color: var(--code-muted);
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 11px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .wb-tab:hover {
+      color: var(--code-ink);
+    }
+
+    .wb-tab[aria-selected="true"] {
+      color: #FFFFFF;
+      border-bottom-color: var(--code-key);
+    }
+
+    .wb-status {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--code-key);
+      white-space: nowrap;
+      padding: 0 6px;
+    }
+
+    .wb-panel {
+      display: none;
+      margin: 0;
+      padding: 18px 20px;
+      font-size: 0.78rem;
+      line-height: 1.65;
+      color: var(--code-ink);
+      overflow-x: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #364152 transparent;
+    }
+
+    .wb-panel::-webkit-scrollbar,
+    .adopt-code::-webkit-scrollbar {
+      height: 6px;
+    }
+
+    .wb-panel::-webkit-scrollbar-track,
+    .adopt-code::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .wb-panel::-webkit-scrollbar-thumb,
+    .adopt-code::-webkit-scrollbar-thumb {
+      background: #364152;
+      border-radius: 3px;
+    }
+
+    .wb-panel.active {
+      display: block;
+    }
+
+    .wb-panel pre {
+      margin: 0;
+    }
+
+    .wb-footer {
+      background: var(--code-surface);
+      border-top: 1px solid var(--code-border);
+      padding: 10px 18px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--code-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .wb-footer .ok {
+      color: var(--code-key);
+    }
+
+    /* Syntax helpers */
+    .tk-cm { color: #6E7D91; }
+    .tk-kw { color: var(--code-kw); }
+    .tk-key { color: var(--code-key); }
+    .tk-str { color: var(--code-str); }
+    .tk-warn { color: var(--code-warn); font-weight: 500; }
+    .tk-crit { color: var(--code-crit); font-weight: 500; }
+    .tk-ok { color: #6EE7B7; }
+
+    /* Sections */
+    .section {
+      padding: 72px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-head {
+      max-width: 68ch;
+      margin-bottom: 36px;
+    }
+
+    .section-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin: 0 0 10px;
+    }
+
+    h2 {
+      font-family: var(--font-display);
+      font-size: clamp(1.6rem, 2.6vw, 2.1rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      margin: 0 0 12px;
+      color: var(--ink);
+    }
+
+    .section-lead {
+      font-size: 1rem;
+      color: var(--ink-muted);
+      margin: 0;
+    }
+
+    /* Flow Diagram */
+    .diagram-frame {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px 24px;
+      margin-bottom: 44px;
+      box-shadow: 0 1px 2px rgba(20, 22, 25, 0.03);
+      overflow-x: auto;
+    }
+
+    .diagram-frame svg {
+      display: block;
+      width: 100%;
+      min-width: 680px;
+      height: auto;
+    }
+
+    /* Three-column architectural essays */
+    .essay-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 28px;
+    }
+
+    .essay-item {
+      border-top: 2px solid var(--ink);
+      padding-top: 18px;
+    }
+
+    .essay-num {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--accent);
+      margin-bottom: 8px;
+      display: block;
+    }
+
+    .essay-item h3 {
+      font-family: var(--font-display);
+      font-size: 1.1rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      line-height: 1.3;
+      margin: 0 0 12px;
+      color: var(--ink);
+    }
+
+    .essay-item p {
+      margin: 0 0 12px;
+      font-size: 0.93rem;
+      color: var(--ink-muted);
+      line-height: 1.62;
+    }
+
+    .essay-item p:last-child {
+      margin-bottom: 0;
+    }
+
+    .essay-item code {
+      font-size: 0.82em;
+      background: var(--surface-muted);
+      padding: 1px 5px;
+      border-radius: 3px;
+      color: var(--ink);
+    }
+
+    /* Adoption Tabs */
+    .adopt-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(20, 22, 25, 0.04);
+    }
+
+    .adopt-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .adopt-tab {
+      text-align: left;
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      border-bottom: 2px solid transparent;
+      padding: 18px 20px;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .adopt-tab:last-child {
+      border-right: none;
+    }
+
+    .adopt-tab:hover {
+      background: rgba(255, 255, 255, 0.55);
+    }
+
+    .adopt-tab[aria-selected="true"] {
+      background: var(--surface);
+      border-bottom-color: var(--accent);
+    }
+
+    .adopt-level {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .adopt-title {
+      display: block;
+      font-family: var(--font-display);
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+
+    .adopt-sub {
+      display: block;
+      font-size: 0.82rem;
+      color: var(--ink-subtle);
+    }
+
+    .adopt-panel {
+      display: none;
+      padding: 28px;
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+      gap: 32px;
+      align-items: start;
+    }
+
+    .adopt-panel.active {
+      display: grid;
+    }
+
+    .adopt-info h3 {
+      font-family: var(--font-display);
+      font-size: 1.2rem;
+      margin: 0 0 10px;
+      letter-spacing: -0.015em;
+    }
+
+    .adopt-info p {
+      font-size: 0.94rem;
+      color: var(--ink-muted);
+      margin: 0 0 16px;
+    }
+
+    .spec-dl {
+      margin: 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .spec-dl div {
+      display: grid;
+      grid-template-columns: 120px 1fr;
+      gap: 12px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.86rem;
+    }
+
+    .spec-dl dt {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--ink-subtle);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .spec-dl dd {
+      margin: 0;
+      color: var(--ink);
+    }
+
+    .adopt-code {
+      background: var(--code-bg);
+      border: 1px solid var(--code-border);
+      border-radius: var(--radius-sm);
+      padding: 18px 20px;
+      color: var(--code-ink);
+      font-size: 0.79rem;
+      line-height: 1.65;
+      overflow-x: auto;
+      margin: 0;
+      scrollbar-width: thin;
+      scrollbar-color: #364152 transparent;
+    }
+
+    /* Tables */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.89rem;
+      text-align: left;
+      min-width: 680px;
+    }
+
+    thead {
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      padding: 13px 16px;
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--ink-muted);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: #FCFBF9;
+    }
+
+    td strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    td code {
+      font-size: 0.82em;
+      background: var(--surface-muted);
+      padding: 1px 5px;
+      border-radius: 3px;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .tag {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    .tag-teal {
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+
+    .tag-amber {
+      background: var(--amber-tint);
+      color: var(--amber);
+    }
+
+    .tag-crimson {
+      background: var(--crimson-tint);
+      color: var(--crimson);
+    }
+
+    /* Quickstart strip */
+    .qs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    .qs-step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .qs-label {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    .qs-step h3 {
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      margin: 0;
+      letter-spacing: -0.015em;
+    }
+
+    .qs-step p {
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+      margin: 0;
+      flex: 1;
+    }
+
+    /* Footer */
+    .site-footer {
+      padding: 40px 0 48px;
+      font-size: 0.87rem;
+      color: var(--ink-subtle);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .footer-links a {
+      color: var(--ink-muted);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+    }
+
+    /* Focus rings */
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .nw {
+      white-space: nowrap;
+    }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .hero-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 36px;
+      }
+
+      .essay-grid,
+      .qs-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .adopt-tabs {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .adopt-tab {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .adopt-panel.active {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .adopt-panel > * {
+        min-width: 0;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .nav-links {
+        display: none;
+      }
+
+      .hero {
+        padding: 44px 0 52px;
+      }
+
+      .section {
+        padding: 52px 0;
+      }
+
+      .container {
+        padding: 0 18px;
+      }
+
+      .adopt-panel {
+        padding: 20px;
+      }
+
+      .spec-dl div {
+        grid-template-columns: 1fr;
+        gap: 2px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" id="nav-brand">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <polygon points="12,2.5 21.5,19.5 2.5,19.5" stroke="#0F5C5C" stroke-width="2" stroke-linejoin="round"/>
+          <line x1="12" y1="2.5" x2="12" y2="19.5" stroke="#0F5C5C" stroke-width="1.4" stroke-opacity="0.55"/>
+          <line x1="12" y1="11.5" x2="18.2" y2="19.5" stroke="#0F5C5C" stroke-width="1.2" stroke-opacity="0.4"/>
+        </svg>
+        <span>Facet</span>
+        <span class="brand-tag">facet-go</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#boundary">Boundary</a>
+        <a href="#adopt">Adopt</a>
+        <a href="#compare">Compare</a>
+        <a href="#modules">Modules</a>
+        <a href="#quickstart">Quickstart</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href="https://github.com/xiangma9712/facet/blob/main/docs/architecture.md" class="btn btn-secondary btn-sm" id="nav-docs">Docs</a>
+        <a href="https://github.com/xiangma9712/facet" class="btn btn-primary btn-sm" id="nav-github">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <p class="hero-eyebrow">Exposure-Policy Compiler · Go + Buf</p>
+          <h1>One Core gRPC service. Zero accidental leaks across Web, API, and MCP.</h1>
+          <p class="hero-lead">
+            <strong>Facet (<code>facet-go</code>)</strong> is a Protobuf-driven exposure-policy compiler, default-deny field projector, and CI governance auditor. Compile declarative <code>*.surface.yaml</code> specs against <code>.proto</code> or <code>buf build .binpb</code> descriptors — without replacing your existing auth, gateway, or MCP stack.
+          </p>
+          <div class="hero-cta">
+            <a href="#quickstart" class="btn btn-primary" id="hero-cta-start">Start with Level 1</a>
+            <a href="https://github.com/xiangma9712/facet" class="btn btn-secondary" id="hero-cta-github">View on GitHub</a>
+          </div>
+          <div class="cli-strip">
+            <code><span class="cli-prompt">$</span> git clone https://github.com/xiangma9712/facet &amp;&amp; cd facet &amp;&amp; make quickstart</code>
+            <button type="button" class="copy-btn" id="copy-hero-cmd" data-copy="git clone https://github.com/xiangma9712/facet && cd facet && make quickstart">Copy</button>
+          </div>
+          <div class="hero-meta">
+            <span><strong>Status:</strong> Early PoC</span>
+            <span><strong>Toolchain:</strong> Go 1.27.5 · Buf</span>
+            <span><strong>License:</strong> Apache-2.0</span>
+          </div>
+        </div>
+
+        <div class="workbench" aria-label="Interactive compile-time projection example">
+          <div class="workbench-bar">
+            <div class="tab-list" role="tablist" aria-label="Example files">
+              <button type="button" class="wb-tab" role="tab" id="tab-proto" aria-selected="true" aria-controls="panel-proto">commerce.proto</button>
+              <button type="button" class="wb-tab" role="tab" id="tab-yaml" aria-selected="false" aria-controls="panel-yaml">mcp.surface.yaml</button>
+              <button type="button" class="wb-tab" role="tab" id="tab-audit" aria-selected="false" aria-controls="panel-audit">facet audit</button>
+            </div>
+            <span class="wb-status">compile-time</span>
+          </div>
+
+          <div class="wb-panel active" role="tabpanel" id="panel-proto" aria-labelledby="tab-proto">
+<pre><code><span class="tk-kw">message</span> <span class="tk-key">Order</span> {
+  string id = 1;
+  string status = 4;
+  Money total_amount = 5;
+  int32 internal_margin_bps = 6 [
+    (<span class="tk-key">facet.authz.v1.sensitivity</span>) = <span class="tk-warn">FIELD_SENSITIVITY_INTERNAL</span>
+  ];
+}
+
+<span class="tk-kw">message</span> <span class="tk-key">Customer</span> {
+  string display_name = 3;
+  string email = 4 [
+    (<span class="tk-key">facet.authz.v1.sensitivity</span>) = <span class="tk-warn">FIELD_SENSITIVITY_PII</span>
+  ];
+  string ssn_last4 = 6 [
+    (<span class="tk-key">facet.authz.v1.sensitivity</span>) = <span class="tk-crit">FIELD_SENSITIVITY_SECRET</span>
+  ];
+}
+
+<span class="tk-kw">service</span> <span class="tk-key">OrderService</span> {
+  <span class="tk-kw">rpc</span> CancelOrder(CancelOrderRequest) <span class="tk-kw">returns</span> (CancelOrderResponse) {
+    <span class="tk-kw">option</span> (<span class="tk-key">facet.authz.v1.rule</span>) = {
+      scope: <span class="tk-str">"orders:cancel"</span>
+      resource_check: RESOURCE_CHECK_REQUIRED
+      ai_agent_policy: <span class="tk-warn">AI_AGENT_POLICY_REQUIRE_CONFIRMATION</span>
+    };
+  }
+}</code></pre>
+          </div>
+
+          <div class="wb-panel" role="tabpanel" id="panel-yaml" aria-labelledby="tab-yaml">
+<pre><code><span class="tk-cm"># Default-deny whitelist projection for AI agents (MCP)</span>
+<span class="tk-key">views</span>:
+  <span class="tk-kw">OrderBrief</span>:
+    <span class="tk-key">source</span>: examples.commerce.v1.Order
+    <span class="tk-key">pick</span>:
+      <span class="tk-key">id</span>: id
+      <span class="tk-key">status</span>: status
+      <span class="tk-key">total_cents</span>: total_amount.cents
+      <span class="tk-key">currency</span>: total_amount.currency
+    <span class="tk-cm"># internal_margin_bps &amp; ssn_last4 are never projected</span>
+
+<span class="tk-key">operations</span>:
+  - <span class="tk-key">name</span>: list_orders
+    <span class="tk-key">mcp</span>: { <span class="tk-key">read_only</span>: true }
+    <span class="tk-key">steps</span>:
+      - <span class="tk-key">id</span>: list
+        <span class="tk-key">call</span>: examples.commerce.v1.OrderService/ListOrders
+        <span class="tk-key">with</span>: { <span class="tk-key">status</span>: <span class="tk-str">"input.status"</span> }
+    <span class="tk-key">output</span>:
+      <span class="tk-key">orders</span>: { <span class="tk-key">view</span>: OrderBrief, <span class="tk-key">from</span>: <span class="tk-str">"steps.list.orders"</span>, <span class="tk-key">max_items</span>: <span class="tk-str">2</span> }
+
+  - <span class="tk-key">name</span>: cancel_order
+    <span class="tk-key">mcp</span>: { <span class="tk-key">destructive</span>: true, <span class="tk-key">require_confirmation</span>: true }</code></pre>
+          </div>
+
+          <div class="wb-panel" role="tabpanel" id="panel-audit" aria-labelledby="tab-audit">
+<pre><code><span class="tk-cm">$ facet audit -proto proto -spec web.yaml -spec mcp.yaml -strict</span>
+
+<span class="tk-key">Facet Audit Report</span>
+  Core RPC Authz Coverage: <span class="tk-ok">6/6</span>
+  Field Exposures Tracked: <span class="tk-ok">34</span>
+  Findings:                <span class="tk-ok">0</span>
+
+<span class="tk-cm">Data Lineage (sample exposed leaf fields)</span>
+  Customer.display_name  [UNSPECIFIED] -&gt; mcp.get_order_overview
+  Customer.email         [<span class="tk-warn">PII</span>        ] -&gt; web.get_order_page <span class="tk-ok">[guarded]</span>
+  Order.id               [UNSPECIFIED] -&gt; mcp.cancel_order (OrderBrief)
+  Money.cents            [UNSPECIFIED] -&gt; mcp.list_orders (OrderBrief)
+  Order.internal_margin_bps  <span class="tk-cm">(not exposed on any surface)</span>
+  Customer.ssn_last4         <span class="tk-crit">(blocked at compile time)</span>
+
+<span class="tk-ok">OK: no governance findings.</span></code></pre>
+          </div>
+
+          <div class="wb-footer">
+            <span>Compiled from <code>proto/</code> or <code>buf build .binpb</code></span>
+            <span class="ok">0 runtime deps with -client minimal</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="boundary">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Architecture Boundary</p>
+          <h2>Keep Core domain contracts clean. Enforce surface policy at build time.</h2>
+          <p class="section-lead">
+            Existing Go/Protobuf tools handle schema linting, 1:1 protocol transcoding, and call-level policy checks. Facet closes the remaining gap between Core Protobuf schemas and what leaves your backend on Web, External API, and MCP.
+          </p>
+        </div>
+
+        <div class="diagram-frame" aria-label="Facet compilation and enforcement flow diagram">
+          <svg viewBox="0 0 960 220" role="img" aria-label="Core proto and surface YAML compile through facet compiler into CI governance reports, minimal Go BFFs, and Core authz interceptors">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,1 L9,5 L0,9 z" fill="#4D5562"/>
+              </marker>
+            </defs>
+
+            <!-- Inputs -->
+            <rect x="16" y="20" width="230" height="78" rx="6" fill="#FFFFFF" stroke="#CCC7BC" stroke-width="1.25"/>
+            <text x="32" y="45" font-family="JetBrains Mono, monospace" font-size="11" fill="#0F5C5C" font-weight="500">CORE CONTRACT</text>
+            <text x="32" y="66" font-family="Space Grotesk, sans-serif" font-size="14" fill="#141619" font-weight="600">.proto or core.binpb</text>
+            <text x="32" y="84" font-family="Inter, sans-serif" font-size="11.5" fill="#4D5562">rule + sensitivity annotations</text>
+
+            <rect x="16" y="122" width="230" height="78" rx="6" fill="#FFFFFF" stroke="#CCC7BC" stroke-width="1.25"/>
+            <text x="32" y="147" font-family="JetBrains Mono, monospace" font-size="11" fill="#0F5C5C" font-weight="500">SURFACE SPECS</text>
+            <text x="32" y="168" font-family="Space Grotesk, sans-serif" font-size="14" fill="#141619" font-weight="600">*.surface.yaml</text>
+            <text x="32" y="186" font-family="Inter, sans-serif" font-size="11.5" fill="#4D5562">whitelist views, DAG, max_items</text>
+
+            <!-- Connectors left -->
+            <path d="M246,59 L292,59 L292,98 L322,98" fill="none" stroke="#4D5562" stroke-width="1.4" marker-end="url(#arrow)"/>
+            <path d="M246,161 L292,161 L292,122 L322,122" fill="none" stroke="#4D5562" stroke-width="1.4" marker-end="url(#arrow)"/>
+
+            <!-- Compiler -->
+            <rect x="328" y="54" width="224" height="112" rx="6" fill="#141920" stroke="#0F5C5C" stroke-width="1.5"/>
+            <text x="346" y="83" font-family="JetBrains Mono, monospace" font-size="11" fill="#7DD3C8" font-weight="500">CMD/FACET COMPILER</text>
+            <text x="346" y="108" font-family="Space Grotesk, sans-serif" font-size="16" fill="#FFFFFF" font-weight="700">Static Policy Engine</text>
+            <text x="346" y="130" font-family="Inter, sans-serif" font-size="12" fill="#B6C0CF">protocompile + cel-go checks</text>
+            <text x="346" y="148" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#8C99AB">SECRET / INTERNAL / PII / DAG</text>
+
+            <!-- Connectors right -->
+            <path d="M552,82 L592,82 L592,46 L622,46" fill="none" stroke="#4D5562" stroke-width="1.4" marker-end="url(#arrow)"/>
+            <path d="M552,110 L622,110" fill="none" stroke="#4D5562" stroke-width="1.4" marker-end="url(#arrow)"/>
+            <path d="M552,138 L592,138 L592,174 L622,174" fill="none" stroke="#4D5562" stroke-width="1.4" marker-end="url(#arrow)"/>
+
+            <!-- Outputs -->
+            <rect x="628" y="14" width="316" height="58" rx="6" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="1.25"/>
+            <text x="644" y="38" font-family="Space Grotesk, sans-serif" font-size="13.5" fill="#141619" font-weight="600">CI Governance &amp; Diffs</text>
+            <text x="644" y="56" font-family="JetBrains Mono, monospace" font-size="10.8" fill="#4D5562">audit -against · breaking · OpenAPI 3.1</text>
+
+            <rect x="628" y="81" width="316" height="58" rx="6" fill="#E6F0EF" stroke="#0F5C5C" stroke-width="1.25"/>
+            <text x="644" y="105" font-family="Space Grotesk, sans-serif" font-size="13.5" fill="#0A4545" font-weight="600">Minimal Go BFF &amp; MCPToolDef</text>
+            <text x="644" y="123" font-family="JetBrains Mono, monospace" font-size="10.8" fill="#0F5C5C">0 facet/pkg or connect runtime deps</text>
+
+            <rect x="628" y="148" width="316" height="58" rx="6" fill="#FFFFFF" stroke="#E2DFD7" stroke-width="1.25"/>
+            <text x="644" y="172" font-family="Space Grotesk, sans-serif" font-size="13.5" fill="#141619" font-weight="600">Core Authz Guard (Level 2+)</text>
+            <text x="644" y="190" font-family="JetBrains Mono, monospace" font-size="10.8" fill="#4D5562">Connect &amp; google.golang.org/grpc</text>
+          </svg>
+        </div>
+
+        <div class="essay-grid">
+          <article class="essay-item">
+            <span class="essay-num">01 / SEPARATION OF CONCERNS</span>
+            <h3>Why external <code>surface.yaml</code> instead of <code>exposed_to</code> in Core <code>.proto</code>?</h3>
+            <p>
+              Embedding visibility flags like <code>exposed_to = [WEB, MCP]</code> inside Core Protobuf messages couples domain evolution to every consumer surface and cannot express multi-RPC bundling or per-surface pagination caps.
+            </p>
+            <p>
+              Core <code>.proto</code> owns only security invariants (<code>rule</code> and <code>sensitivity</code>). Because Facet compiles from <code>buf build -o core.binpb</code>, platform and surface teams can even live in separate repositories and still fail CI on sensitive field drift.
+            </p>
+          </article>
+
+          <article class="essay-item">
+            <span class="essay-num">02 / DEFAULT-DENY PROJECTION</span>
+            <h3>Why compile-time allowlists instead of runtime <code>protoreflect</code> scrubbers?</h3>
+            <p>
+              Dynamic outbound interceptors that scrub Protobuf fields at runtime add reflection overhead and keep internal fields on the same wire/DTO type — meaning any omitted tag or rule misconfiguration fails open in production.
+            </p>
+            <p>
+              Facet emits strict whitelist <code>pick</code> projections as plain Go structs. When Core adds <code>internal_margin_bps</code> or <code>ssn_last4</code>, it never leaves Core unless explicitly allowlisted and reviewed in a PR via <code>facet audit -against</code>.
+            </p>
+          </article>
+
+          <article class="essay-item">
+            <span class="essay-num">03 / AI AGENT BOUNDARIES</span>
+            <h3>Why MCP tool annotations aren’t enough without backend guardrails</h3>
+            <p>
+              MCP hints like <code>readOnlyHint</code> and <code>destructiveHint</code> are advisory — clients can ignore them, and an LLM claiming a user approved a call is never cryptographic proof of approval.
+            </p>
+            <p>
+              Facet enforces curated <code>max_items</code> caps, RFC 8693 actor delegation (<code>Principal.act</code>), <code>AI_AGENT_POLICY</code>, and single-use <code>SignedConfirmationTicket</code> checks bound to <code>sha256(canonical_args)</code> with replay protection.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="adopt">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Progressive Adoption</p>
+          <h2>Start with CI audits in five minutes. Adopt runtime layers only if you want them.</h2>
+          <p class="section-lead">
+            Facet separates its static governance compiler from its thin Core authz guard and optional token-exchange reference stack, so there is zero lock-in.
+          </p>
+        </div>
+
+        <div class="adopt-shell">
+          <div class="adopt-tabs" role="tablist" aria-label="Adoption levels">
+            <button type="button" class="adopt-tab" role="tab" id="adopt-tab-1" aria-selected="true" aria-controls="adopt-panel-1">
+              <span class="adopt-level">Level 1 · Static &amp; Codegen</span>
+              <span class="adopt-title">Zero runtime dependencies</span>
+              <span class="adopt-sub">Audit, breaking checks &amp; minimal Go BFF</span>
+            </button>
+            <button type="button" class="adopt-tab" role="tab" id="adopt-tab-2" aria-selected="false" aria-controls="adopt-panel-2">
+              <span class="adopt-level">Level 2 · Thin Core Guard</span>
+              <span class="adopt-title">Bring your own SPIFFE / OIDC</span>
+              <span class="adopt-sub">Connect or google.golang.org/grpc</span>
+            </button>
+            <button type="button" class="adopt-tab" role="tab" id="adopt-tab-3" aria-selected="false" aria-controls="adopt-panel-3">
+              <span class="adopt-level">Level 3 · Reference Stack</span>
+              <span class="adopt-title">Opt-in golden path</span>
+              <span class="adopt-sub">ES384, ML-DSA-65, 3h JWKS &amp; tickets</span>
+            </button>
+          </div>
+
+          <div class="adopt-panel active" role="tabpanel" id="adopt-panel-1" aria-labelledby="adopt-tab-1">
+            <div class="adopt-info">
+              <h3>Static governance and ejectable Go code</h3>
+              <p>
+                Point <code>facet</code> at your existing <code>.proto</code> directory or <code>buf build .binpb</code> artifact. Generate plain Go HTTP/MCP handlers with <code class="nw">-client minimal</code> — no <code>facet/pkg/*</code> or <code>connectrpc.com/connect</code> imports anywhere in your service.
+              </p>
+              <dl class="spec-dl">
+                <div><dt>Runtime Deps</dt><dd>None (stdlib <code>net/http</code> + Go interfaces)</dd></div>
+                <div><dt>MCP Output</dt><dd>Framework-agnostic <code>MCPToolDef</code> slices</dd></div>
+                <div><dt>CI Gates</dt><dd><code>audit -strict</code>, <code>-against</code> diff, <code>breaking</code></dd></div>
+              </dl>
+            </div>
+            <pre class="adopt-code"><code><span class="tk-cm"># Validate &amp; generate zero-dep minimal BFF + OpenAPI 3.1</span>
+buf build -o core.binpb
+facet audit -proto core.binpb -spec web.surface.yaml -strict
+facet audit -proto core.binpb -against old.yaml -spec new.yaml -format markdown
+facet gen   -proto core.binpb -spec web.surface.yaml -out gen/webbff/bff_gen.go -client minimal
+facet gen   -proto core.binpb -spec mcp.surface.yaml -out gen/mcpbff/bff_gen.go -client minimal
+
+<span class="tk-cm"># Generated minimal BFF plugs straight into net/http &amp; custom ErrorWriter</span>
+bff := &amp;webbff.BFF{
+    OrderClient: myGRPCOrderAdapter,
+    ErrorWriter: writeJSONError,
+}</code></pre>
+          </div>
+
+          <div class="adopt-panel" role="tabpanel" id="adopt-panel-2" aria-labelledby="adopt-tab-2">
+            <div class="adopt-info">
+              <h3>Transport-agnostic Core enforcement</h3>
+              <p>
+                Keep your existing Envoy, SPIFFE, mTLS, or OIDC middleware. Pass a <code>PrincipalExtractor</code> into <code>pkg/authz</code> (Connect) or the optional submodule <code>pkg/authz/grpc</code> (standard <code>google.golang.org/grpc</code>) without adopting Facet signing keys.
+              </p>
+              <dl class="spec-dl">
+                <div><dt>Guarantees</dt><dd>Default-Deny, Scope, AI Policy, Witness Guard</dd></div>
+                <div><dt>Transports</dt><dd>Connect &amp; <code>google.golang.org/grpc</code></dd></div>
+                <div><dt>Audit Trail</dt><dd>Structured <code>AuditSink</code> with W3C Trace IDs</dd></div>
+              </dl>
+            </div>
+            <pre class="adopt-code"><code><span class="tk-cm">// Standard google.golang.org/grpc Core server (no Facet tokens required)</span>
+<span class="tk-kw">import</span> authzgrpc <span class="tk-str">"github.com/xiangma9712/facet/pkg/authz/grpc"</span>
+
+ic := authzgrpc.NewUnaryServerInterceptorWithExtractor(
+    spiffePrincipalExtractor,
+    openFGAAuthorizer,
+    authz.NewProtoRuleResolver(),
+    authz.WithAuditSink(myAuditSink),
+)
+
+srv := grpc.NewServer(grpc.UnaryInterceptor(ic))</code></pre>
+          </div>
+
+          <div class="adopt-panel" role="tabpanel" id="adopt-panel-3" aria-labelledby="adopt-tab-3">
+            <div class="adopt-info">
+              <h3>Batteries-included edge-to-core security</h3>
+              <p>
+                For greenfield services and PoCs, opt into Facet’s reference token-exchange stack: zero-external-dep ES384 signing, 3-hour automatic JWKS rotation, optional ML-DSA-65 post-quantum signatures, single-use MCP confirmation tickets, and zero-dep W3C Trace Context.
+              </p>
+              <dl class="spec-dl">
+                <div><dt>Default Alg</dt><dd>ES384 (Go stdlib P-384 / SHA-384)</dd></div>
+                <div><dt>PQC Opt-In</dt><dd>ML-DSA-65 in <code>pkg/auth/pqc</code> (<code>circl</code>)</dd></div>
+                <div><dt>Tracing</dt><dd><code>pkg/tracectx</code> (0 external deps)</dd></div>
+              </dl>
+            </div>
+            <pre class="adopt-code"><code><span class="tk-cm">// Opt-in ES384 (stdlib) + optional ML-DSA-65 PQC submodule</span>
+<span class="tk-kw">import</span> _ <span class="tk-str">"github.com/xiangma9712/facet/pkg/auth/pqc"</span>
+
+keys, err := auth.NewRotatingKeyManager(
+    auth.WithAlgorithm(auth.AlgMLDSA65),
+    auth.WithRotationInterval(3 * time.Hour),
+)
+exchanger := auth.NewLocalTokenExchanger(
+    <span class="tk-str">"mcp-bff"</span>, auth.SurfaceMCP, <span class="tk-str">"commerce-core"</span>,
+    keys, 60*time.Second, scopeCeiling,
+)</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Ecosystem Fit</p>
+          <h2>How Facet compares — and composes — with existing tools</h2>
+          <p class="section-lead">
+            Facet is built to sit beside your Protobuf linter, gateway, authorization PDP, and MCP SDK rather than replace them.
+          </p>
+        </div>
+
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Tool / Layer</th>
+                <th>Primary Role</th>
+                <th>What It Doesn’t Cover</th>
+                <th>How Facet Composes or Differs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Buf &amp; Protovalidate</strong></td>
+                <td>Schema management, linting, breaking checks, and input validation on <code>.proto</code></td>
+                <td>Cross-surface field exposure policies, response allowlists, or MCP tool curation</td>
+                <td>Compiles directly from <code>.proto</code> dirs or <code>buf build -o core.binpb</code>, adding cross-surface sensitivity checks and <code>facet audit -against</code> PR exposure diffs.</td>
+              </tr>
+              <tr>
+                <td><strong>ConnectRPC / gRPC-Gateway / Envoy</strong></td>
+                <td>1:1 protocol transcoding (gRPC ↔ HTTP/JSON/REST)</td>
+                <td>Multi-RPC DAG aggregation, strict response field allowlists, or unified Web + MCP contracts</td>
+                <td>Generates reflection-free Go BFF handlers (<code>errgroup</code> DAG waves, whitelist views, OpenAPI 3.1) with Connect or zero-dep <code>-client minimal</code> targets.</td>
+              </tr>
+              <tr>
+                <td><strong>protoc-gen-go-mcp / grpc-mcp-gateway</strong></td>
+                <td>Mechanical 1:1 generation of MCP tools from Protobuf services</td>
+                <td>Curated intent-level tool bundling, <code>max_items</code> token caps, sensitivity checks, or two-phase confirmation</td>
+                <td>Curates intent-level tools via <code>*.surface.yaml</code>, caps repeated outputs, blocks unguarded <code>PII</code>/<code>SECRET</code> fields, and emits <code>MCPToolDef</code> for the Official MCP Go SDK.</td>
+              </tr>
+              <tr>
+                <td><strong>agentgateway / Envoy AI Gateway</strong></td>
+                <td>Edge MCP federation, routing, and call-level JWT/CEL policy</td>
+                <td>Response-field allowlisting or compile-time checks against Core Protobuf schemas</td>
+                <td>Gateways enforce call-level perimeter rules; Facet enforces what fields leave Core and verifies exposure contracts in CI before deploy.</td>
+              </tr>
+              <tr>
+                <td><strong>OPA / Cerbos / Cedar / OpenFGA / SpiceDB</strong></td>
+                <td>Authorization Policy Decision Points (RBAC, ABAC, ReBAC)</td>
+                <td>Generating surface DTOs, response field projection, or keeping Web/API/MCP contracts in sync</td>
+                <td><strong>Not a replacement.</strong> Plug any PDP into Core via <code>authz.Authorizer</code> while Facet enforces compile-time exposure rules, allowlists, and Core PEP auditing.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="modules">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Supply Chain &amp; SBOM</p>
+          <h2>5-module <code>go.work</code> workspace with a minimal runtime root</h2>
+          <p class="section-lead">
+            Compiler, PQC, and standard gRPC dependencies live in separate Go modules so Core services never pull in unused transitive trees — verified on every push by <code class="nw">make check-deps</code>.
+          </p>
+        </div>
+
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Go Module</th>
+                <th>Purpose</th>
+                <th>Boundary</th>
+                <th>Notable Dependencies</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>github.com/xiangma9712/facet</code></td>
+                <td>Lightweight Core runtime (<code>pkg/auth</code>, <code>pkg/authz</code>, <code>pkg/runtime</code>, <code>pkg/tracectx</code>)</td>
+                <td><span class="tag tag-teal">Minimal Root</span></td>
+                <td><strong>Zero</strong> <code>circl</code>, <code>cel-go</code>, <code>protocompile</code>, <code>yaml.v3</code>, or <code>google.golang.org/grpc</code></td>
+              </tr>
+              <tr>
+                <td><code>.../facet/cmd/facet</code></td>
+                <td>Static governance CLI &amp; compiler (<code>validate</code>, <code>audit</code>, <code>gen</code>, <code>openapi</code>, <code>breaking</code>)</td>
+                <td><span class="tag tag-amber">CLI Only</span></td>
+                <td><code>cel.dev/cel-go</code>, <code>bufbuild/protocompile</code>, <code>yaml.v3</code></td>
+              </tr>
+              <tr>
+                <td><code>.../facet/pkg/auth/pqc</code></td>
+                <td>Opt-in post-quantum ML-DSA-65 signing (NIST FIPS 204)</td>
+                <td><span class="tag tag-amber">Opt-In PQC</span></td>
+                <td><code>github.com/cloudflare/circl</code></td>
+              </tr>
+              <tr>
+                <td><code>.../facet/pkg/authz/grpc</code></td>
+                <td>Standard <code>google.golang.org/grpc</code> server &amp; client unary interceptors</td>
+                <td><span class="tag tag-teal">Adapter</span></td>
+                <td><code>google.golang.org/grpc</code></td>
+              </tr>
+              <tr>
+                <td><code>.../facet/examples</code></td>
+                <td>Runnable Level 1 <code>quickstart</code> and Level 3 <code>commerce</code> demos</td>
+                <td><span class="tag tag-crimson">Non-Publishable</span></td>
+                <td>Local workspace <code>replace</code> directives</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Quickstart</p>
+          <h2>Try it locally in under two minutes</h2>
+          <p class="section-lead">
+            Requires Go 1.27.5 (or automatic Go toolchain download) and Buf for proto linting.
+          </p>
+        </div>
+
+        <div class="qs-grid">
+          <div class="qs-step">
+            <span class="qs-label">01 · LEVEL 1</span>
+            <h3>Zero-dependency quickstart</h3>
+            <p>Runs the minimal generated Web BFF with custom <code>ErrorWriter</code>, scope redaction, and input validation — no <code>facet/pkg/*</code> or Connect imports.</p>
+            <div class="cli-strip">
+              <code><span class="cli-prompt">$</span> make quickstart</code>
+              <button type="button" class="copy-btn" id="copy-qs-1" data-copy="make quickstart">Copy</button>
+            </div>
+          </div>
+
+          <div class="qs-step">
+            <span class="qs-label">02 · CI GOVERNANCE</span>
+            <h3>Audit &amp; full check suite</h3>
+            <p>Validates specs, audits 6/6 RPCs and 34 leaf-field exposures, enforces module SBOM boundaries, runs <code>golangci-lint</code>, <code>govulncheck</code>, and race tests across all 5 modules.</p>
+            <div class="cli-strip">
+              <code><span class="cli-prompt">$</span> make check</code>
+              <button type="button" class="copy-btn" id="copy-qs-2" data-copy="make check">Copy</button>
+            </div>
+          </div>
+
+          <div class="qs-step">
+            <span class="qs-label">03 · MULTI-SURFACE DEMO</span>
+            <h3>Web ES384 + MCP ML-DSA-65</h3>
+            <p>Spins up Core gRPC, Web BFF, and MCP Server end-to-end with W3C Trace Context propagation, <code>max_items</code> capping, single-use confirmation tickets, and audit output.</p>
+            <div class="cli-strip">
+              <code><span class="cli-prompt">$</span> make demo</code>
+              <button type="button" class="copy-btn" id="copy-qs-3" data-copy="make demo">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Facet (<code>facet-go</code>) · Apache-2.0 License</span>
+      <nav class="footer-links" aria-label="Footer links">
+        <a href="https://github.com/xiangma9712/facet">GitHub</a>
+        <a href="https://github.com/xiangma9712/facet/blob/main/docs/architecture.md">Architecture RFC</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/xiangma9712/facet/blob/main/schemas/surface.v1.schema.json">JSON Schema</a>
+        <a href="https://github.com/xiangma9712/facet/actions">CI &amp; CodeQL</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      function bindTabs(tabSelector, panelSelector) {
+        var tabs = Array.prototype.slice.call(document.querySelectorAll(tabSelector));
+        var panels = Array.prototype.slice.call(document.querySelectorAll(panelSelector));
+        tabs.forEach(function (tab, index) {
+          tab.addEventListener('click', function () {
+            var targetId = tab.getAttribute('aria-controls');
+            tabs.forEach(function (t) {
+              t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+            });
+            panels.forEach(function (p) {
+              p.classList.toggle('active', p.id === targetId);
+            });
+          });
+          tab.addEventListener('keydown', function (e) {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              var next = e.key === 'ArrowRight'
+                ? (index + 1) % tabs.length
+                : (index - 1 + tabs.length) % tabs.length;
+              tabs[next].focus();
+              tabs[next].click();
+            }
+          });
+        });
+      }
+
+      bindTabs('.wb-tab', '.wb-panel');
+      bindTabs('.adopt-tab', '.adopt-panel');
+
+      var copyButtons = document.querySelectorAll('.copy-btn[data-copy]');
+      copyButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var text = btn.getAttribute('data-copy');
+          var done = function () {
+            btn.textContent = 'Copied';
+            btn.classList.add('copied');
+            window.setTimeout(function () {
+              btn.textContent = 'Copy';
+              btn.classList.remove('copied');
+            }, 1600);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {
+              fallbackCopy(text, done);
+            });
+          } else {
+            fallbackCopy(text, done);
+          }
+        });
+      });
+
+      function fallbackCopy(text, cb) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          cb();
+        } catch (err) {
+          // Ignore copy failures in restricted contexts
+        }
+        document.body.removeChild(ta);
+      }
+    })();
+  </script>
+</body>
+</html>
