@@ -214,7 +214,7 @@ func (v *SignedConfirmationTicket) VerifyConfirmation(ctx context.Context, req C
 	}
 	expectedHash, err := CanonicalArgsHash(req.RawArgs)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrConfirmationInvalid, err)
+		return fmt.Errorf("%w: %w", ErrConfirmationInvalid, err)
 	}
 	if claims.ArgsHash != expectedHash {
 		return fmt.Errorf("%w: arguments tampered (hash mismatch)", ErrConfirmationInvalid)
@@ -225,7 +225,7 @@ func (v *SignedConfirmationTicket) VerifyConfirmation(ctx context.Context, req C
 		}
 		ok, err := v.NonceStore.Consume(ctx, claims.JTI, time.Unix(claims.ExpiresAt, 0))
 		if err != nil {
-			return fmt.Errorf("%w: nonce store error: %v", ErrConfirmationInvalid, err)
+			return fmt.Errorf("%w: nonce store error: %w", ErrConfirmationInvalid, err)
 		}
 		if !ok {
 			return ErrConfirmationReplayed

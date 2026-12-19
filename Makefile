@@ -1,4 +1,4 @@
-.PHONY: proto gen openapi validate breaking test demo
+.PHONY: proto gen openapi validate breaking test lint modernize vuln check demo
 
 proto:
 	buf lint
@@ -21,6 +21,17 @@ breaking:
 
 test:
 	go test -race -v ./...
+
+lint:
+	golangci-lint run ./...
+
+modernize:
+	go fix -diff ./...
+
+vuln:
+	govulncheck ./...
+
+check: validate lint modernize vuln test breaking
 
 demo:
 	go run ./examples/commerce/cmd/demo

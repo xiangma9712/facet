@@ -94,7 +94,7 @@ type CompiledStep struct {
 	ServiceRef *CompiledServiceRef
 	Method     protoreflect.MethodDescriptor
 	AuthzRule  *authzv1.AuthzRule
-	With       map[string]*CompiledExpr             // proto request field name -> type-checked CEL AST
+	With       map[string]*CompiledExpr                // proto request field name -> type-checked CEL AST
 	WithFields map[string]protoreflect.FieldDescriptor // proto request field descriptors for exact Go casts
 
 	// Capabilities fields

@@ -96,7 +96,7 @@ func TestLoadProtoSourceFromBinpb(t *testing.T) {
 		t.Fatalf("marshal FileDescriptorSet: %v", err)
 	}
 	binpbPath := filepath.Join(t.TempDir(), "core.binpb")
-	if err := os.WriteFile(binpbPath, raw, 0o644); err != nil {
+	if err := os.WriteFile(binpbPath, raw, 0o600); err != nil {
 		t.Fatalf("write binpb: %v", err)
 	}
 

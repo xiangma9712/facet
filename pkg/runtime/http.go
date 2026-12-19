@@ -66,8 +66,7 @@ func ExchangeOptionalRequestContext(ctx context.Context, r *http.Request, adapte
 // WriteAuthError writes an HTTP authentication failure, emitting WWW-Authenticate
 // when err is or wraps an *auth.ChallengeError (e.g. MCP OAuth 2.1 / RFC 9728).
 func WriteAuthError(w http.ResponseWriter, err error) {
-	var ce *auth.ChallengeError
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*auth.ChallengeError](err); ok {
 		if ce.WWWAuthenticate != "" {
 			w.Header().Set("WWW-Authenticate", ce.WWWAuthenticate)
 		}

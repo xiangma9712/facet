@@ -98,7 +98,7 @@ func LoadProtoSource(ctx context.Context, path string) (*protoregistry.Files, er
 	if info.IsDir() {
 		return LoadProtoFiles(ctx, path)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: path is an explicit proto descriptor (.binpb) CLI input
 	if err != nil {
 		return nil, fmt.Errorf("read descriptor set %s: %w", path, err)
 	}
@@ -553,49 +553,49 @@ func buildCELEnv(files *protoregistry.Files, cop *CompiledOperation) (*cel.Env, 
 func buildSynthDescriptor(files *protoregistry.Files, cop *CompiledOperation) (protoreflect.FileDescriptor, error) {
 	deps := map[string]struct{}{}
 
-	inputMsg := &descriptorpb.DescriptorProto{Name: proto.String("Input")}
+	inputMsg := &descriptorpb.DescriptorProto{Name: new("Input")}
 	for i, in := range cop.Inputs {
 		ft, label, err := specTypeToProtoFieldType(in.SpecType)
 		if err != nil {
 			return nil, err
 		}
 		inputMsg.Field = append(inputMsg.Field, &descriptorpb.FieldDescriptorProto{
-			Name:     proto.String(in.Name),
-			Number:   proto.Int32(int32(i + 1)),
+			Name:     new(in.Name),
+			Number:   new(int32(i + 1)),
 			Label:    label.Enum(),
 			Type:     ft.Enum(),
-			JsonName: proto.String(in.Name),
+			JsonName: new(in.Name),
 		})
 	}
 
-	stepsMsg := &descriptorpb.DescriptorProto{Name: proto.String("Steps")}
+	stepsMsg := &descriptorpb.DescriptorProto{Name: new("Steps")}
 	for i, st := range cop.Spec.Steps {
 		cs := cop.Steps[st.ID]
 		if cs.Kind == StepKindRPC {
 			outDesc := cs.Method.Output()
 			deps[outDesc.ParentFile().Path()] = struct{}{}
 			stepsMsg.Field = append(stepsMsg.Field, &descriptorpb.FieldDescriptorProto{
-				Name:     proto.String(cs.ID),
-				Number:   proto.Int32(int32(i + 1)),
+				Name:     new(cs.ID),
+				Number:   new(int32(i + 1)),
 				Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 				Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
-				TypeName: proto.String("." + string(outDesc.FullName())),
-				JsonName: proto.String(cs.ID),
+				TypeName: new("." + string(outDesc.FullName())),
+				JsonName: new(cs.ID),
 			})
 		} else {
 			entryName := mapEntryName(cs.ID)
 			stepsMsg.NestedType = append(stepsMsg.NestedType, &descriptorpb.DescriptorProto{
-				Name:    proto.String(entryName),
-				Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
+				Name:    new(entryName),
+				Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
 				Field: []*descriptorpb.FieldDescriptorProto{
 					{
-						Name:   proto.String("key"),
+						Name:   new("key"),
 						Number: proto.Int32(1),
 						Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 						Type:   descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 					},
 					{
-						Name:   proto.String("value"),
+						Name:   new("value"),
 						Number: proto.Int32(2),
 						Label:  descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 						Type:   descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum(),
@@ -603,23 +603,23 @@ func buildSynthDescriptor(files *protoregistry.Files, cop *CompiledOperation) (p
 				},
 			})
 			stepsMsg.Field = append(stepsMsg.Field, &descriptorpb.FieldDescriptorProto{
-				Name:     proto.String(cs.ID),
-				Number:   proto.Int32(int32(i + 1)),
+				Name:     new(cs.ID),
+				Number:   new(int32(i + 1)),
 				Label:    descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum(),
 				Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
-				TypeName: proto.String("." + synthPkg + ".Steps." + entryName),
-				JsonName: proto.String(cs.ID),
+				TypeName: new("." + synthPkg + ".Steps." + entryName),
+				JsonName: new(cs.ID),
 			})
 		}
 	}
 
-	authMsg := &descriptorpb.DescriptorProto{Name: proto.String("Auth")}
+	authMsg := &descriptorpb.DescriptorProto{Name: new("Auth")}
 
 	depList := sortedKeys(deps)
 	fdp := &descriptorpb.FileDescriptorProto{
-		Name:        proto.String(fmt.Sprintf("facet_synth_%s.proto", cop.Spec.Name)),
-		Package:     proto.String(synthPkg),
-		Syntax:      proto.String("proto3"),
+		Name:        new(fmt.Sprintf("facet_synth_%s.proto", cop.Spec.Name)),
+		Package:     new(synthPkg),
+		Syntax:      new("proto3"),
 		Dependency:  depList,
 		MessageType: []*descriptorpb.DescriptorProto{inputMsg, stepsMsg, authMsg},
 	}
@@ -771,8 +771,8 @@ func goPackageFromFile(fd protoreflect.FileDescriptor) (importPath string, alias
 	opts, _ := fd.Options().(*descriptorpb.FileOptions)
 	if opts != nil && opts.GoPackage != nil {
 		gp := opts.GetGoPackage()
-		if idx := strings.LastIndex(gp, ";"); idx >= 0 {
-			return gp[:idx], gp[idx+1:]
+		if before, after, ok := strings.CutLast(gp, ";"); ok {
+			return before, after
 		}
 		parts := strings.Split(gp, "/")
 		return gp, parts[len(parts)-1]

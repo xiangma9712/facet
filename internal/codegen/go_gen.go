@@ -69,11 +69,12 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 		}
 	}
 
-	if cs.Spec.Transport.Type == "http" {
+	switch cs.Spec.Transport.Type {
+	case "http":
 		usesHTTP = true
 		usesJSON = true
 		usesAuth = true
-	} else if cs.Spec.Transport.Type == "mcp" {
+	case "mcp":
 		usesJSON = true
 		usesAuth = true
 	}
@@ -298,9 +299,10 @@ func GenerateGo(cs *compiler.CompiledSurface) ([]byte, error) {
 	}
 
 	// Emit Transport Registration.
-	if cs.Spec.Transport.Type == "http" {
+	switch cs.Spec.Transport.Type {
+	case "http":
 		emitHTTPRegistration(&body, cs)
-	} else if cs.Spec.Transport.Type == "mcp" {
+	case "mcp":
 		emitMCPRegistration(&body, cs)
 	}
 
@@ -827,7 +829,7 @@ func getterChain(path []protoreflect.FieldDescriptor) string {
 
 func extractPathParams(path string) []string {
 	var params []string
-	for _, seg := range strings.Split(path, "/") {
+	for seg := range strings.SplitSeq(path, "/") {
 		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
 			params = append(params, strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"))
 		}

@@ -5,14 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -39,6 +42,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Check modern Go idioms (go fix)
+        run: go fix -diff ./...
+
       - name: Test with race detector (includes Golden tests)
         run: go test -race -v ./...
 
@@ -47,3 +53,33 @@ jobs:
 
       - name: Run multi-surface gRPC demo
         run: make demo
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run golangci-lint (modernize, gosec, staticcheck, ...)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

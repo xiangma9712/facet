@@ -223,14 +223,14 @@ func TestWebBFF_ListOrdersQueryAndPagination(t *testing.T) {
 	defer st.cleanup()
 
 	// Alice owns ord_1 (CONFIRMED), ord_3 (CONFIRMED), ord_4 (SHIPPED); Bob owns ord_2.
-	req, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1", nil)
 	req.Header.Set("Cookie", "session=alice-session")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(raw))
 	}
@@ -243,14 +243,14 @@ func TestWebBFF_ListOrdersQueryAndPagination(t *testing.T) {
 	}
 
 	// Page 2 using next_cursor returns ord_3 and empty next_cursor.
-	req2, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1&cursor="+page1.NextCursor, nil)
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders?status=CONFIRMED&limit=1&cursor="+page1.NextCursor, nil)
 	req2.Header.Set("Cookie", "session=alice-session")
 	resp2, err := http.DefaultClient.Do(req2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	var page2 webbff.ListOrdersOutput
 	if err := json.Unmarshal(raw2, &page2); err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 
 	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	const incomingSpanID = "00f067aa0ba902b7"
-	req, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req.Header.Set("Cookie", "session=alice-session")
 	req.Header.Set(tracectx.TraceparentHeader, "00-"+incomingTraceID+"-"+incomingSpanID+"-01")
 	req.Header.Set(tracectx.TracestateHeader, "facet=demo")
@@ -275,7 +275,7 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(raw))
 	}
@@ -333,7 +333,7 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 	}
 
 	// Without pii:read, customer_email is redacted automatically.
-	req2, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req2.Header.Set("X-Test-User", "user:alice")
 	req2.Header.Set("X-Test-Scopes", "orders:read,customers:read,shipping:read")
 	resp2, err := http.DefaultClient.Do(req2)
@@ -341,19 +341,19 @@ func TestWebBFF_DAGProjectionRemoteCapabilitiesAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if strings.Contains(string(raw2), "alice@example.com") {
 		t.Fatalf("email should be redacted without pii:read: %s", string(raw2))
 	}
 
 	// Cross-user access (Bob requesting Alice's order) is blocked by Core Authz.
-	req3, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
+	req3, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req3.Header.Set("X-Test-User", "user:bob")
 	resp3, err := http.DefaultClient.Do(req3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp3.Body.Close()
+	_ = resp3.Body.Close()
 	if resp3.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for cross-user access, got %d", resp3.StatusCode)
 	}
@@ -364,54 +364,56 @@ func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 	defer st.cleanup()
 
 	// 1. auth: public succeeds without credentials.
-	resp, err := http.Get(st.webURL + "/api/status")
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/status", nil)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"status":"ok"`) {
 		t.Fatalf("expected 200 ok for public status, got %d: %s", resp.StatusCode, string(raw))
 	}
 
 	// 2. auth: optional returns anonymous state when unauthenticated.
-	resp2, err := http.Get(st.webURL + "/api/me")
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/me", nil)
+	resp2, err := http.DefaultClient.Do(req2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(raw2), `"authenticated":false`) {
 		t.Fatalf("expected anonymous 200 for optional auth, got %d: %s", resp2.StatusCode, string(raw2))
 	}
 
 	// 3. auth: optional returns authenticated principal when cookie is present.
-	req3, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/me", nil)
+	req3, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/me", nil)
 	req3.Header.Set("Cookie", "session=alice-session")
 	resp3, err := http.DefaultClient.Do(req3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw3, _ := io.ReadAll(resp3.Body)
-	resp3.Body.Close()
+	_ = resp3.Body.Close()
 	if resp3.StatusCode != http.StatusOK || !strings.Contains(string(raw3), `"subject":"user:alice"`) {
 		t.Fatalf("expected authenticated user:alice, got %d: %s", resp3.StatusCode, string(raw3))
 	}
 
 	// 4. auth: optional still rejects malformed/invalid credentials.
-	req4, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/me", nil)
+	req4, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/me", nil)
 	req4.Header.Set("Cookie", "session=forged-cookie")
 	resp4, err := http.DefaultClient.Do(req4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp4.Body.Close()
+	_ = resp4.Body.Close()
 	if resp4.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on invalid cookie even for optional auth, got %d", resp4.StatusCode)
 	}
 
 	// 5. Escape Hatch custom handler: bulk_cancel_orders cancels Alice's ord_1, fails on Bob's ord_2 via Core Authz.
-	req5, _ := http.NewRequest(http.MethodPost, st.webURL+"/api/orders/bulk-cancel", bytes.NewBufferString(`{"order_ids":["ord_1","ord_2"],"reason":"bulk"}`))
+	req5, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, st.webURL+"/api/orders/bulk-cancel", bytes.NewBufferString(`{"order_ids":["ord_1","ord_2"],"reason":"bulk"}`))
 	req5.Header.Set("Cookie", "session=alice-session")
 	req5.Header.Set("Content-Type", "application/json")
 	resp5, err := http.DefaultClient.Do(req5)
@@ -419,7 +421,7 @@ func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw5, _ := io.ReadAll(resp5.Body)
-	resp5.Body.Close()
+	_ = resp5.Body.Close()
 	if resp5.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 from bulk_cancel_orders, got %d: %s", resp5.StatusCode, string(raw5))
 	}
@@ -433,14 +435,14 @@ func TestWebBFF_EscapeHatchAuthModesAndSanitizedInternalError(t *testing.T) {
 
 	// 6. Error sanitization: when Core returns CodeInternal (witness violation), HTTP BFF hides internal details!
 	st.svc.SkipAuthzCheckForTest = true
-	req6, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
+	req6, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders/ord_1", nil)
 	req6.Header.Set("Cookie", "session=alice-session")
 	resp6, err := http.DefaultClient.Do(req6)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw6, _ := io.ReadAll(resp6.Body)
-	resp6.Body.Close()
+	_ = resp6.Body.Close()
 	if resp6.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on witness violation, got %d", resp6.StatusCode)
 	}
@@ -457,14 +459,14 @@ func TestWebBFF_ValidationCacheControlAndStepObserver(t *testing.T) {
 	defer st.cleanup()
 
 	// 1. Declarative input validation rejects out-of-range limit and invalid status enum with HTTP 400 + fields.
-	reqBad, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders?limit=999&status=BOGUS", nil)
+	reqBad, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders?limit=999&status=BOGUS", nil)
 	reqBad.Header.Set("Cookie", "session=alice-session")
 	respBad, err := http.DefaultClient.Do(reqBad)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rawBad, _ := io.ReadAll(respBad.Body)
-	respBad.Body.Close()
+	_ = respBad.Body.Close()
 	if respBad.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid input, got %d: %s", respBad.StatusCode, string(rawBad))
 	}
@@ -473,14 +475,14 @@ func TestWebBFF_ValidationCacheControlAndStepObserver(t *testing.T) {
 	}
 
 	// 2. Cache-Control header emitted for get_order_page, and StepObserver detects degraded optional shipping step on ord_3.
-	reqOrd3, _ := http.NewRequest(http.MethodGet, st.webURL+"/api/orders/ord_3", nil)
+	reqOrd3, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, st.webURL+"/api/orders/ord_3", nil)
 	reqOrd3.Header.Set("Cookie", "session=alice-session")
 	respOrd3, err := http.DefaultClient.Do(reqOrd3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rawOrd3, _ := io.ReadAll(respOrd3.Body)
-	respOrd3.Body.Close()
+	_ = respOrd3.Body.Close()
 	if respOrd3.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for ord_3, got %d: %s", respOrd3.StatusCode, string(rawOrd3))
 	}
@@ -511,16 +513,16 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	defer st.cleanup()
 
 	// 0. Unauthenticated tools/call returns HTTP 401 with RFC 9728 WWW-Authenticate header.
-	unauthResp, unauthBody := callMCPWithResp(t, st.mcpURL, "", `{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"get_order_overview","arguments":{"order_id":"ord_1"}}}`)
-	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on unauthenticated MCP call, got %d: %s", unauthResp.StatusCode, unauthBody)
+	unauthStatus, unauthHdr, unauthBody := callMCPWithResp(t, st.mcpURL, "", `{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"get_order_overview","arguments":{"order_id":"ord_1"}}}`)
+	if unauthStatus != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated MCP call, got %d: %s", unauthStatus, unauthBody)
 	}
-	if wa := unauthResp.Header.Get("WWW-Authenticate"); !strings.Contains(wa, `resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"`) {
+	if wa := unauthHdr.Get("WWW-Authenticate"); !strings.Contains(wa, `resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"`) {
 		t.Fatalf("expected RFC 9728 WWW-Authenticate header, got %q", wa)
 	}
 
 	// 0b. Dynamic tools/list filtering: read-only MCP token sees read tools, never sees cancel_order!
-	_, roList := callMCPWithResp(t, st.mcpURL, "Bearer mcp-readonly-token", `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`)
+	_, _, roList := callMCPWithResp(t, st.mcpURL, "Bearer mcp-readonly-token", `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`)
 	if !strings.Contains(roList, `"list_orders"`) || !strings.Contains(roList, `"get_order_overview"`) {
 		t.Fatalf("expected read-only tools visible, got: %s", roList)
 	}
@@ -529,7 +531,7 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	}
 
 	// 1. list_orders caps Alice's 3 orders to max_items=2 to protect LLM context window!
-	_, listOrdersRes := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_orders","arguments":{"status":""}}}`)
+	_, _, listOrdersRes := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_orders","arguments":{"status":""}}}`)
 	if strings.Contains(listOrdersRes, "ord_4") || !strings.Contains(listOrdersRes, "ord_1") || !strings.Contains(listOrdersRes, "ord_3") {
 		t.Fatalf("expected max_items=2 to cap list to [ord_1, ord_3], got: %s", listOrdersRes)
 	}
@@ -538,7 +540,7 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	if _, err := st.mcpKeys.Rotate(); err != nil {
 		t.Fatal(err)
 	}
-	_, res1 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_order_overview","arguments":{"order_id":"ord_1"}}}`)
+	_, _, res1 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_order_overview","arguments":{"order_id":"ord_1"}}}`)
 	if strings.Contains(res1, "alice@example.com") || strings.Contains(res1, "internal_margin_bps") {
 		t.Fatalf("sensitive field leaked in MCP tool output: %s", res1)
 	}
@@ -547,7 +549,7 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	}
 
 	// 3. cancel_order WITHOUT confirmation ticket returns structured recovery hint!
-	_, res2 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"test"}}}`)
+	_, _, res2 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"test"}}}`)
 	if !strings.Contains(res2, `"isError":true`) || !strings.Contains(res2, `"error_code":"confirmation_required"`) || !strings.Contains(res2, `"requires_confirmation":true`) || !strings.Contains(res2, `"trace_id"`) || !strings.Contains(res2, `"span_id"`) {
 		t.Fatalf("expected structured confirmation_required hint with trace_id/span_id, got: %s", res2)
 	}
@@ -557,19 +559,19 @@ func TestMCP_PQCTokenMaxItemsAndStructuredConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, resTampered := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_2","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
+	_, _, resTampered := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_2","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
 	if !strings.Contains(resTampered, `"isError":true`) || !strings.Contains(resTampered, "arguments tampered") {
 		t.Fatalf("expected SignedConfirmationTicket to reject tampered arguments, got: %s", resTampered)
 	}
 
 	// 5. cancel_order WITH VALID signed confirmation ticket succeeds!
-	_, res3 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
+	_, _, res3 := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
 	if strings.Contains(res3, `"isError":true`) || !strings.Contains(res3, "CANCELLED") {
 		t.Fatalf("expected confirmed cancel_order to succeed, got: %s", res3)
 	}
 
 	// 6. Replaying the exact same valid confirmation ticket a second time is rejected by NonceStore!
-	_, resReplay := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
+	_, _, resReplay := callMCPWithResp(t, st.mcpURL, "Bearer mcp-alice-token", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":"ord_1","reason":"confirmed"},"_meta":{"confirmation_token":"`+ticket+`"}}}`)
 	if !strings.Contains(resReplay, `"isError":true`) || !strings.Contains(resReplay, "already used") {
 		t.Fatalf("expected NonceStore to reject replayed confirmation ticket, got: %s", resReplay)
 	}
@@ -620,9 +622,9 @@ func TestCoreContextWitness_BlocksMissingResourceCheck(t *testing.T) {
 	}
 }
 
-func callMCPWithResp(t *testing.T, url, authHdr, payload string) (*http.Response, string) {
+func callMCPWithResp(t *testing.T, url, authHdr, payload string) (int, http.Header, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBufferString(payload))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewBufferString(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +636,7 @@ func callMCPWithResp(t *testing.T, url, authHdr, payload string) (*http.Response
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
-	return resp, string(b)
+	return resp.StatusCode, resp.Header, string(b)
 }

@@ -184,11 +184,12 @@ func GenerateOpenAPI31(cs *compiler.CompiledSurface) ([]byte, error) {
 		if op.Spec.HTTP.Deprecated {
 			opDoc["deprecated"] = true
 		}
-		if op.AuthMode == "public" {
+		switch op.AuthMode {
+		case "public":
 			opDoc["security"] = []any{}
-		} else if op.AuthMode == "optional" {
+		case "optional":
 			opDoc["security"] = []any{map[string]any{}, map[string]any{"bearerAuth": []string{}}}
-		} else {
+		default:
 			opDoc["security"] = []any{map[string]any{"bearerAuth": []string{}}}
 		}
 		if len(params) > 0 {

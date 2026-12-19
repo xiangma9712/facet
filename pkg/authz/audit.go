@@ -15,15 +15,15 @@ type AuditEvent struct {
 	SpanID       string         `json:"span_id,omitempty"`
 	ParentSpanID string         `json:"parent_span_id,omitempty"`
 	Procedure    string         `json:"procedure"`
-	Surface   auth.Surface   `json:"surface,omitempty"`
-	Subject   string         `json:"subject,omitempty"`
-	ActorID   string         `json:"actor_id,omitempty"`
-	ActorKind auth.ActorKind `json:"actor_kind,omitempty"`
-	TenantID  string         `json:"tenant_id,omitempty"`
-	TokenID   string         `json:"token_id,omitempty"`
-	Allowed   bool           `json:"allowed"`
-	ErrorCode string         `json:"error_code,omitempty"`
-	Duration  time.Duration  `json:"duration_ns"`
+	Surface      auth.Surface   `json:"surface,omitempty"`
+	Subject      string         `json:"subject,omitempty"`
+	ActorID      string         `json:"actor_id,omitempty"`
+	ActorKind    auth.ActorKind `json:"actor_kind,omitempty"`
+	TenantID     string         `json:"tenant_id,omitempty"`
+	TokenID      string         `json:"token_id,omitempty"`
+	Allowed      bool           `json:"allowed"`
+	ErrorCode    string         `json:"error_code,omitempty"`
+	Duration     time.Duration  `json:"duration_ns"`
 }
 
 // AuditSink receives Core audit events (plug in slog, SIEM, or OpenTelemetry spans).

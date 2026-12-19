@@ -10,7 +10,7 @@ import (
 
 // LoadFile reads and performs structural validation on a Surface Spec YAML file.
 func LoadFile(path string) (*SurfaceSpec, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: path is an explicit surface spec YAML CLI input
 	if err != nil {
 		return nil, fmt.Errorf("read surface spec %s: %w", path, err)
 	}

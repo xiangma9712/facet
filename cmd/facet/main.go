@@ -140,11 +140,11 @@ func mustCompile(protoDir, specPath string) *compiler.CompiledSurface {
 }
 
 func writeOutput(outFile string, data []byte) {
-	if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outFile), 0o750); err != nil {
 		fmt.Fprintf(os.Stderr, "mkdir error: %v\n", err)
 		os.Exit(1)
 	}
-	if err := os.WriteFile(outFile, data, 0o644); err != nil {
+	if err := os.WriteFile(outFile, data, 0o644); err != nil { //nolint:gosec // G306: generated Go/OpenAPI source files should be readable
 		fmt.Fprintf(os.Stderr, "write error: %v\n", err)
 		os.Exit(1)
 	}

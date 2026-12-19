@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -142,9 +143,7 @@ type Verifier struct {
 // NewVerifier creates a Core-side Verifier for internal tokens.
 func NewVerifier(audience string, issuers map[string]TrustedIssuer) *Verifier {
 	copied := make(map[string]TrustedIssuer, len(issuers))
-	for k, v := range issuers {
-		copied[k] = v
-	}
+	maps.Copy(copied, issuers)
 	return &Verifier{
 		audience: audience,
 		issuers:  copied,
@@ -206,7 +205,7 @@ func (v *Verifier) VerifyContext(ctx context.Context, token string) (*Principal,
 
 	pubKey, err := trusted.KeyProvider.ResolveKey(ctx, hdr.Kid)
 	if err != nil {
-		return nil, fmt.Errorf("%w: resolve key %q: %v", ErrInvalidToken, hdr.Kid, err)
+		return nil, fmt.Errorf("%w: resolve key %q: %w", ErrInvalidToken, hdr.Kid, err)
 	}
 	if pubKey.Alg != hdr.Alg {
 		return nil, fmt.Errorf("%w: header alg %q mismatches key alg %q", ErrDisallowedAlg, hdr.Alg, pubKey.Alg)

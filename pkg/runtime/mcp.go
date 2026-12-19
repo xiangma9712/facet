@@ -22,13 +22,13 @@ type MCPToolAnnotations struct {
 
 // MCPTool is a registered tool exposed by a generated Facet MCP surface.
 type MCPTool struct {
-	Name                string                                                        `json:"name"`
-	Description         string                                                        `json:"description"`
-	InputSchema         map[string]any                                                `json:"inputSchema"`
-	Annotations         MCPToolAnnotations                                            `json:"annotations,omitempty"`
-	AuthMode            string                                                        `json:"-"` // "required" (default), "optional", or "public"
-	RequiredScopes      []string                                                      `json:"-"`
-	RequireConfirmation bool                                                          `json:"-"`
+	Name                string                                                       `json:"name"`
+	Description         string                                                       `json:"description"`
+	InputSchema         map[string]any                                               `json:"inputSchema"`
+	Annotations         MCPToolAnnotations                                           `json:"annotations"`
+	AuthMode            string                                                       `json:"-"` // "required" (default), "optional", or "public"
+	RequiredScopes      []string                                                     `json:"-"`
+	RequireConfirmation bool                                                         `json:"-"`
 	Handler             func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
 }
 
@@ -248,7 +248,7 @@ func (e confirmationRejectedError) Error() string { return e.err.Error() }
 func (e confirmationRejectedError) Unwrap() error { return e.err }
 
 func isToolError(err error) bool {
-	_, ok := err.(confirmationRejectedError)
+	_, ok := errors.AsType[confirmationRejectedError](err)
 	return ok
 }
 
@@ -321,8 +321,7 @@ func sanitizeMCPError(tool MCPTool, rawArgs json.RawMessage, sc tracectx.SpanCon
 		"trace_id": sc.TraceID,
 		"span_id":  sc.SpanID,
 	}
-	var ve *ValidationError
-	if errors.As(err, &ve) {
+	if ve, ok := errors.AsType[*ValidationError](err); ok {
 		hint["error_code"] = "invalid_argument"
 		hint["message"] = ve.Error()
 		hint["fields"] = ve.Fields

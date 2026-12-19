@@ -206,7 +206,7 @@ func main() {
 }
 
 func doHTTP(method, url, authzHdr, traceparent, body string) {
-	req, err := http.NewRequest(method, url, bytes.NewBufferString(body))
+	req, err := http.NewRequestWithContext(context.Background(), method, url, bytes.NewBufferString(body))
 	must(err)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -219,7 +219,7 @@ func doHTTP(method, url, authzHdr, traceparent, body string) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	must(err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	must(err)
 	if wa := resp.Header.Get("WWW-Authenticate"); wa != "" {

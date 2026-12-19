@@ -135,13 +135,15 @@ func (es384Provider) ParseJWK(j JWK) (func([]byte, []byte) bool, func(string) JW
 	if err != nil || len(yb) != p384CoordBytes {
 		return nil, nil, errors.New("invalid ES384 jwk y coordinate")
 	}
-	curve := elliptic.P384()
-	x := new(big.Int).SetBytes(xb)
-	y := new(big.Int).SetBytes(yb)
-	if !curve.IsOnCurve(x, y) {
+	uncompressed := make([]byte, 1+p384CoordBytes*2)
+	uncompressed[0] = 0x04
+	copy(uncompressed[1:1+p384CoordBytes], xb)
+	copy(uncompressed[1+p384CoordBytes:], yb)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), uncompressed)
+	if err != nil {
 		return nil, nil, errors.New("ES384 jwk point not on P-384 curve")
 	}
-	verifyFn, toJWKFn := es384PublicFuncs(&ecdsa.PublicKey{Curve: curve, X: x, Y: y})
+	verifyFn, toJWKFn := es384PublicFuncs(pub)
 	return verifyFn, toJWKFn, nil
 }
 
@@ -156,10 +158,12 @@ func es384PublicFuncs(pub *ecdsa.PublicKey) (func([]byte, []byte) bool, func(str
 		return ecdsa.Verify(pub, digest[:], r, s)
 	}
 	toJWKFn := func(kid string) JWK {
-		xBuf := make([]byte, p384CoordBytes)
-		yBuf := make([]byte, p384CoordBytes)
-		pub.X.FillBytes(xBuf)
-		pub.Y.FillBytes(yBuf)
+		raw, err := pub.Bytes()
+		var xBuf, yBuf []byte
+		if err == nil && len(raw) == 1+p384CoordBytes*2 && raw[0] == 0x04 {
+			xBuf = raw[1 : 1+p384CoordBytes]
+			yBuf = raw[1+p384CoordBytes:]
+		}
 		return JWK{
 			Kty: "EC",
 			Use: "sig",
